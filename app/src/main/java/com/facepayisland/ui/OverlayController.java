@@ -186,9 +186,9 @@ public final class OverlayController {
         removeOverlayOnMain();
 
         CutoutGeometry geometry = resolveSystemGeometry();
-        CutoutGeometry.CardBounds bounds = geometry.computeCardBounds(config.positionMode);
+        CutoutGeometry.CardBounds bounds = geometry.computeCardBounds(config);
 
-        FacePayOverlayView view = new FacePayOverlayView(appContext, geometry.cardCornerDp);
+        FacePayOverlayView view = new FacePayOverlayView(appContext, config);
         final long sessionId = requestId;
         view.setCallback(new FacePayOverlayView.Callback() {
             @Override

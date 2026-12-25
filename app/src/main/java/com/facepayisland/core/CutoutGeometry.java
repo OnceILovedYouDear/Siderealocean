@@ -4,6 +4,7 @@ package com.facepayisland.core;
  * 挖孔与独立自绘卡片几何计算（纯 Java，零 Android 依赖）。
  *
  * 严格基于 Android 系统公开 DisplayCutout 与屏幕尺寸/密度计算，
+ * 支持自定义卡片尺寸档位、圆角半径与纵向微调偏移（均带屏幕安全边界裁剪），
  * 不读取任何第三方应用私有配置文件，不耦合任何第三方窗口几何。
  */
 public final class CutoutGeometry {
@@ -99,17 +100,42 @@ public final class CutoutGeometry {
         return Math.max(minPx, byRatio);
     }
 
+    /** 兼容既有签名：以标准卡片尺寸与 0 偏移计算位置。 */
+    public CardBounds computeCardBounds(FacePayConfig.PositionMode positionMode) {
+        return computeCardBounds(positionMode, OverlayTheme.OCEAN_PRISM, CardSizePreset.STANDARD, 0, 0);
+    }
+
+    /** 根据完整配置计算独立自绘人脸卡片最终位置与尺寸（完整适配 10 套差异化版式宽高）。 */
+    public CardBounds computeCardBounds(FacePayConfig config) {
+        FacePayConfig c = config == null ? FacePayConfig.defaults() : config;
+        return computeCardBounds(c.positionMode, c.overlayTheme, c.cardSize, c.cardCornerDp, c.cardOffsetYDp);
+    }
+
+    /** 兼容 4 参数签名（默认使用星海棱镜基准比例）。 */
+    public CardBounds computeCardBounds(FacePayConfig.PositionMode positionMode,
+                                        CardSizePreset sizePreset,
+                                        int cornerDpOverride,
+                                        int offsetYDp) {
+        return computeCardBounds(positionMode, OverlayTheme.OCEAN_PRISM, sizePreset, cornerDpOverride, offsetYDp);
+    }
+
     /**
      * 计算独立自绘人脸卡片最终位置与尺寸（单位 px）。
      *
-     * - 竖屏 BELOW_CUTOUT（默认）：居中于挖孔与顶部状态带下方，留出 10dp 呼吸间隙；
-     * - 竖屏 WRAP_CUTOUT：居中包裹前摄挖孔顶部；
+     * - 竖屏 BELOW_CUTOUT（默认）：居中于挖孔与顶部状态带下方，留出 10dp 呼吸间隙，再叠加用户纵向微调；
+     * - 竖屏 WRAP_CUTOUT：居中包裹前摄挖孔顶部，再叠加用户纵向微调；
      * - 横屏（screenW > screenH）：固定顶部居中、顶距 12dp，避免遮挡底部验证弹窗。
      */
-    public CardBounds computeCardBounds(FacePayConfig.PositionMode positionMode) {
-        int cardW = Math.round(AuthConstants.CARD_WIDTH_DP * density);
-        int cardH = Math.round(AuthConstants.CARD_HEIGHT_DP * density);
-        int cornerPx = Math.round(cardCornerDp * density);
+    public CardBounds computeCardBounds(FacePayConfig.PositionMode positionMode,
+                                        OverlayTheme theme,
+                                        CardSizePreset sizePreset,
+                                        int cornerDpOverride,
+                                        int offsetYDp) {
+        OverlayTheme t = theme == null ? OverlayTheme.OCEAN_PRISM : theme;
+        CardSizePreset size = sizePreset == null ? CardSizePreset.STANDARD : sizePreset;
+        int cardW = Math.round(t.scaledWidthDp(size) * density);
+        int cardH = Math.round(t.scaledHeightDp(size) * density);
+        int cornerPx = Math.round(t.resolveCornerDp(size, cornerDpOverride) * density);
         int marginPx = Math.round(8f * density);
         boolean landscape = screenW > screenH;
 
@@ -134,6 +160,9 @@ public final class CutoutGeometry {
                 int minTop = Math.round(AuthConstants.CARD_TOP_DP * density);
                 topY = Math.max(minTop, Math.max(belowBand, belowCutout));
             }
+            int clampedOffDp = Math.max(AuthConstants.CARD_OFFSET_Y_MIN_DP,
+                    Math.min(AuthConstants.CARD_OFFSET_Y_MAX_DP, offsetYDp));
+            topY += Math.round(clampedOffDp * density);
         }
 
         int x = centerX - cardW / 2;
@@ -141,8 +170,9 @@ public final class CutoutGeometry {
         if (x < marginPx) x = marginPx;
         if (x > maxX) x = maxX;
 
-        int maxY = Math.max(marginPx, screenH - cardH - marginPx);
-        if (topY < marginPx) topY = marginPx;
+        int minY = Math.round(4f * density);
+        int maxY = Math.max(minY, screenH - cardH - marginPx);
+        if (topY < minY) topY = minY;
         if (topY > maxY) topY = maxY;
 
         return new CardBounds(x, topY, cardW, cardH, cornerPx, landscape);

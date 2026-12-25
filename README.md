@@ -1,88 +1,137 @@
 # Siderealocean
 
-> **闭源专有软件（含官方商店原样分发授权） / Proprietary Closed-Source Software**
-> 本仓库源码仅作公开阅读与透明度审阅之用，**非开源许可**。未经版权方事先书面授权，禁止第三方自行编译、重签名、修改或二改分发；**已明确授权经版权方提交发布的官方模块商店（含星流官方模块商店、LSPosed 仓库等）原样托管并分发版权方签名的官方 Release APK** 供终端用户个人非商业使用。详情请参阅 [LICENSE](LICENSE) 与 [NOTICE.md](NOTICE.md)。
+[![License](https://img.shields.io/badge/License-Apache_2.0-0284C7.svg)](LICENSE)
+[![Release](https://img.shields.io/badge/Release-v1.4.0-6366F1.svg)](https://github.com/OnceILovedYouDear/Siderealocean/releases)
+[![API](https://img.shields.io/badge/libxposed-API_102-10B981.svg)](https://github.com/libxposed/libxposed)
+[![Android](https://img.shields.io/badge/Android-10%2B-334155.svg)](#环境要求与从源码构建)
 
-`Siderealocean`（应用包名 `com.facepayisland`，当前版本 **`v1.1.0`**）是一款基于纯 Java 17 与 libxposed API 102（`exceptionMode=protective`）的 Android / ColorOS 人脸支付动画增强模块。
+**Siderealocean**（包名 `com.facepayisland`，当前版本 **`v1.4.0`**）是一款开源的 Android / ColorOS 人脸支付动画增强 LSPosed 模块，基于纯 Java 17 与 `libxposed API 102`（`exceptionMode=protective`）构建。
 
----
-
-## 核心特性（v1.1.0 全面合规架构）
-
-1. **双引擎合规渲染（零星流内部逆向）**：
-   - **引擎 1 · 星河岛官方公开 SDK 0.1.3（默认优先）**：严格通过星河岛开发者网站（<https://astraflow.cc/island/>）发布的官方公开 `astraisland-sdk-0.1.3.aar`（通信版本 7）在应用进程调用 `IslandClient` 投递扫描卡片与原生对勾/叉号 `Outro` 收尾；SystemUI 侧经受 `callingUid` 鉴权（仅放行 `com.android.systemui` 与自身 UID）的 `IslandBridgeProvider` 在独立后台线程异步投送纯状态枚举事件，内置 10 秒失败冷却缓存，绝不阻塞 SystemUI 主线程；
-   - **引擎 2 · 纯系统独立自绘 60/120fps Face ID 动效**：严格基于 Android 公开 `WindowMetrics` / `DisplayCutout` 计算挖孔坐标并挂载独立受信任浮层窗口，**不读取任何星流私有配置、不扫描星流 DEX、不反射星流内部/混淆类、不篡改星流或第三方窗口透明度**；
-   - 设置页提供三档渲染模式：`官方 SDK 优先（未就绪自动回退独立自绘）` / `仅官方 SDK` / `仅独立自绘`。
-2. **仅作用域 SystemUI，彻底零侵入支付应用**：
-   - 作用域严格收敛为仅 **`com.android.systemui`**（无任何支付 App 作用域）；
-   - **彻底不含任何支付密码读取、加密托管或自动代填功能**；
-   - 触发源 A 监听 SystemUI `AuthController` 标准 `BiometricPrompt` 生物识别支付流程；
-   - 触发源 B 在 SystemUI 内零侵入监听前置摄像头开关，**仅当白名单刷脸支付应用真正开启前摄时**才按需查询顶层 Activity 并临时挂接 `TaskStackChangeListener`（前摄关闭立即反注册，日常未开前摄时 0 查询、0 IPC）。
-3. **稳定性与三重防死锁加固**：
-   - `module.prop` 启用 **`exceptionMode=protective`**，全量 Hook 回调与事件路径补齐防御性异常捕获；
-   - 高级选项「静默隐藏免确认人脸支付弹窗」**默认关闭**（需用户确认风险后手动开启），开启后严格执行防死锁红线：纯指纹 `[1]`、需点击确认（`requireConfirmation=true`）、允许切换设备凭据（`credentialAllowed=true`）**100% 原样放行绝不隐身**；静默态下任意生物识别错误码与超时均强制退场关窗，并设独立硬看门狗与反射失败显形兜底。
-4. **权限最小化与离线同步修复**：
-   - **绝不申请 `INTERNET` 权限及任何危险权限**（进程永不联网）；唯一 Manifest 权限为星河岛官方公开 SDK 0.1.3 自动合并的普通权限 `com.astraflow.tool.island.permission.PUBLISH_ACTIVITY`（安装即授予，不弹窗）；
-   - 配置同步采用单调版本号与 `local_dirty` 标记，离线修改在 LSPosed 重连后优先回推且不会被远端旧值覆盖；
-   - Release 包全量 R8 混淆并置空 `SourceFile`，`android.util.Log` 与 `XposedModule.log` 调用计数均为 **0**；支持一键隐藏桌面图标（仍可从 LSPosed 模块列表点开设置页），设置页默认静态单帧预览（待机 0% GPU）。
+> **开源许可说明**：本项目的原创源码采用 **[Apache License 2.0](LICENSE)** 开源，欢迎阅读、构建、修改与贡献 PR；仓库内附带的第三方预编译组件 `app/libs/astraisland-sdk-0.1.3.aar` 继续适用其上游 **PolyForm Noncommercial License 1.0.0**（仅限非商业用途），详见 [NOTICE.md](NOTICE.md)。
 
 ---
 
-## 风险披露（使用前必读）
+## 核心特性（v1.4.0）
 
-请如实了解本模块的运行边界与潜在风险：
+### 1. 20 套原创 60/120fps 独立自绘动效版式（零 `onDraw` 内存分配）
 
-- **SystemUI 内部类反射 Hook 风险**：本模块在 `com.android.systemui` 进程内通过反射 Hook `AuthController`、`AuthContainerView`、`AuthContainerView$BiometricCallback` 与 `IBiometricSysuiReceiver$Stub$Proxy`，并在受监控应用打开前置摄像头期间按需反射调用 `ActivityTaskManager` / `TaskStackChangeListeners` 核对顶层刷脸页面。尽管已启用 `exceptionMode=protective` 并补全全部异常捕获，但跨大版本 Android、ColorOS 或其他第三方定制 ROM 的系统更新仍可能导致动画失效或兼容性异常。
-- **高级弹窗静默隐身选项风险（默认关闭）**：若你主动开启「静默隐藏免确认人脸支付弹窗」或「纯人脸弹窗隐藏系统原生图标」，模块会反射修改 `AuthContainerView` 的 `WindowManager.LayoutParams` 透明度/触摸标记、隐藏 `biometric_icon` 或拦截 `onDialogAnimatedIn` / `onStartDelayedFingerprintSensor` / `onStartFingerprintNow`。尽管已禁止对需确认/设备凭据/纯指纹弹窗生效并内置全错误码退回与硬超时显形兜底，定制系统仍可能出现弹窗显示异常。
-- **应急恢复方式**：如遇任何系统界面或生物识别弹窗异常，请立即在 LSPosed 管理器中禁用 **Siderealocean**（或关闭上述高级选项）并重启系统界面（SystemUI）。
-- **无资金操作与零联网承诺**：本模块不注入微信/支付宝/银行等任何支付 App，不保存、不读取、不代填任何支付密码或验证凭据，不申请网络权限，不会收集或上传任何设备及交易数据。
+基于 Android 公开 `WindowMetrics` / `DisplayCutout` 计算挖孔坐标并挂载独立受信任浮层窗口，**不读取任何第三方私有配置、不扫描第三方 DEX、不篡改外部窗口透明度**，采用欠阻尼物理弹簧展开曲线与 180ms 状态过渡：
+
+#### 经典方卡系列（11 套 · 统一基准 `120×96dp` / 默认圆角 `26dp`）
+
+| 版式 | 视觉意象与专属动效 |
+| --- | --- |
+| **星海棱镜**（默认） | 双层反向旋转流光弧 + 8 颗双轨呼吸星尘 + 圆润取景框与涟漪对勾 |
+| **虹膜光圈** | 6 片机械快门叶片呼吸开合 + 18 道放射虹膜纹 + 聚光高光瞳孔 |
+| **日珥日冕** | 黑曜日食内核 + 16 道双频跃动火焰尖芒 + 逆向暖金辉环与星火 |
+| **量子晶格** | 真 3D 透视旋转双层嵌套立方体（按深度调线宽与透明度）+ 8 顶点脉冲 |
+| **双螺旋链** | 3D 立体基因双螺旋横贯 + 7 对碱基连接桥深度翻转 |
+| **流体液滴** | 4 颗有机熔球带液态胶连桥公转聚合，成功融合为饱满翠绿圆珠与纯白对勾 |
+| **折纸风车** | 6 片半透明几何菱形花瓣万花筒旋转绽放 + 折痕脊线 + 四芒星钻芯 |
+| **脉冲心电** | 微格生物示波底纹 + 实时推进 P-QRS-T 活体波形折线 + 前沿荧光光点 |
+| **星门隧道** | 5 层嵌套圆角矩形星门二次透视跃迁 + 交替错角 + 中心星核脉冲 |
+| **赛博取景** | 动态合焦 L 形尖角视场 + 旋转 6 段虚线测距环 + 四向微标尺与追踪准星 |
+| **引力星系** | ±28° 双倾角立体扁椭圆星轨 + 3 颗飞驰行星与渐隐星尘尾迹 |
+
+#### 多元异形系列（9 套 · 独立外轮廓与比例）
+
+`灵动胶囊 (196×46)` · `生物横幅 (224×62)` · `极光圆章 (78×78)` · `拓扑网格 (168×86)` · `瑞士极简 (92×114)` · `声波脉动 (168×40)` · `星轨雷达 (98×98)` · `液态星云 (152×84)` · `机甲切角 (178×66)`
+
+- **外观精细定制**：6 档强调色系（跟随主题 / 星海青 / 翡翠绿 / 琥珀金 / 樱霞粉 / 纯粹白）、3 档尺寸（精致 `0.88×` / 标准 `1.0×` / 舒展 `1.16×`）、圆角半径自定义（`16–36dp` 或自动）、竖屏纵向位置微调（`-12dp ~ +36dp`）及微粒光晕 / 失败阻尼抖动开关。
+
+### 2. 双引擎合规渲染（星河岛官方公开 SDK 0.1.3 + 独立自绘）
+
+- **引擎 1 · 星河岛官方公开 SDK 0.1.3（默认优先）**：通过官方公开 `astraisland-sdk-0.1.3.aar`（<https://astraflow.cc/island/>，通信版本 7）在应用进程投递扫描卡片与原生对勾/叉号 `Outro` 收尾；SystemUI 侧经 `callingUid` 严格鉴权的 `IslandBridgeProvider` 异步投送状态枚举，内置 10 秒失败冷却缓存；设置页内置 6 秒官方推岛实测与实时结果回显；
+- **引擎 2 · 纯系统独立自绘**：三档可切（`官方 SDK 优先（未就绪自动回退自绘）` / `仅官方 SDK` / `仅独立自绘`）。
+
+### 3. 高活力原生工作台（零第三方 UI 依赖 · 静置 0% GPU 空转）
+
+- **星海联动动态舞台**：背景极光氛围光随当前版式与色系实时变色，切换触发 360ms 一次性扩散光波涟漪；轻触卡片即可试播，内置「灵感随缘换款」探索按钮；
+- **20 套纯矢量微缩缩略图网格**：支持 `经典方卡 (11)` / `多元异形 (9)` / `全部 (20)` 分类切换、双色渐变宝石色珠调色盘与全按钮弹簧触压微交互，静置待机严格 **0 帧渲染空转**。
+
+### 4. 仅作用域 SystemUI · 权限最小化 · 三重防死锁
+
+- **仅作用域 `com.android.systemui`**，不注入任何支付 App，不读取、不保存、不代填任何支付密码；
+- **零 `INTERNET` 权限及任何危险权限**（唯一 Manifest 权限为官方 SDK 合并的普通权限 `com.astraflow.tool.island.permission.PUBLISH_ACTIVITY`）；
+- `module.prop` 启用 `exceptionMode=protective`；高级「静默隐藏免确认人脸支付弹窗」默认关闭，内置纯指纹 / 需确认 / 设备凭据 100% 放行红线、全错误码退回与硬超时防死锁兜底；
+- 配置采用单调 `configVersion` + `local_dirty` 冲突仲裁，离线修改重连后优先回推不被覆盖。
 
 ---
 
-## 商店分发授权声明
+## 目录结构
 
-版权方 **Siderealocean** 明确授权经版权方提交发布的官方模块商店及模块仓库平台（包括但不限于星流 / 星河岛官方模块商店、LSPosed 模块仓库等）**原样托管、展示并分发由版权方签名发布的官方 Release APK** 供用户个人非商业使用，不得修改、二次打包或重签名（完整授权条款见 [LICENSE](LICENSE)「AUTHORIZED STORE DISTRIBUTION」节）。
+```text
+app/src/main/java/com/facepayisland/
+├── core/    # 纯 Java 状态机、20 套版式与几何算法、安全策略过滤（零 Android 依赖，全量 JUnit 覆盖）
+├── ui/      # 60/120fps 零分配 Canvas 动效引擎、SystemUI 浮层控制器、双引擎复合调度器
+├── xposed/  # libxposed API 102 Hook 入口（AuthController / AuthContainerView / 前摄按需监听）
+└── app/     # 原生高活力设置工作台、矢量组件、RemotePreferences 配置同步、官方 SDK 桥接
+```
 
 ---
 
 ## 安装与使用
 
-1. 从官方 Releases 页面或已获授权的官方模块商店下载正式签名 APK：`Siderealocean-v1.1.0-release.apk`，核对 SHA-256 校验值与签名证书指纹。
-2. 在 LSPosed 管理器（API 102 / LSPosed 2.x）中启用 **Siderealocean**，仅勾选 **`系统界面 (com.android.systemui)`** 作用域（无需勾选任何支付 App）。
-3. 如使用星河岛官方 SDK 投岛模式，请在星流「外部应用」页允许 **Siderealocean**；若未安装星流或未开启外部应用，默认模式会自动无缝回退纯系统独立自绘 60/120fps 动效。
-4. 打开 **Siderealocean** 设置页按需调整渲染引擎或触发范围，重启一次系统界面后生效。
+1. 从 [GitHub Releases](https://github.com/OnceILovedYouDear/Siderealocean/releases) 下载正式签名 APK（如 `Siderealocean-v1.4.0-release.apk`），可按下方证书指纹校验完整性。
+2. 在 LSPosed 管理器（API 102 / LSPosed 2.x）中启用 **Siderealocean**，**仅勾选 `系统界面 (com.android.systemui)`** 作用域（无需勾选任何支付 App）。
+3. 如使用星河岛官方 SDK 模式，请在星流「外部应用」页允许 **Siderealocean**；若希望每次刷脸都展示 20 套原创动效，在设置页切换渲染引擎为 **「仅独立自绘」**。
+4. 重启一次系统界面（SystemUI）即可生效。
 
 ---
 
-## 官方签名证书信息
+## 环境要求与从源码构建
 
-仅由以下证书签名的 APK 为官方正式发布版本：
+- **环境要求**：JDK 17+、Android SDK（`compileSdk 35`）、Gradle 8.11+（项目内含 Gradle Wrapper）
+
+### 构建调试包与运行全量单元测试（免签名密钥）
+
+```bash
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+```
+
+### 构建 Release 签名包
+
+`assembleRelease` 要求提供你自己的发布签名密钥（绝不静默回退 debug 签名）。可通过环境变量或本地 `.keystore/keystore.properties`（已被 `.gitignore` 忽略，**严禁提交密钥至 Git**）配置：
+
+```properties
+# .keystore/keystore.properties（示例，勿提交）
+storeFile=.keystore/your-release.p12
+storePassword=YOUR_STORE_PASSWORD
+keyAlias=your_alias
+keyPassword=YOUR_KEY_PASSWORD
+```
+
+或通过环境变量 `SIDEREALOCEAN_STORE_FILE`、`SIDEREALOCEAN_STORE_PASSWORD`、`SIDEREALOCEAN_KEY_ALIAS`、`SIDEREALOCEAN_KEY_PASSWORD` 传入后执行：
+
+```bash
+./gradlew :app:assembleRelease
+```
+
+---
+
+## 官方 Release 签名证书指纹
+
+由本仓库 Releases 发布的官方预编译 APK 均使用以下证书签名（4096-bit RSA / APK Signature Scheme v3）：
 
 - **Subject**：`CN=Siderealocean, O=Siderealocean, C=CN`
-- **Algorithm**：4096-bit RSA (`SHA384withRSA`)
 - **Certificate SHA-256**：`DD:AB:6C:3E:A4:6F:74:A9:D1:18:FB:CE:C0:C4:89:ED:AF:CA:26:51:4A:E9:97:82:49:40:BB:58:90:87:D7:31`
 
 ---
 
-## 第三方组件声明
+## 风险披露
 
-详见 [NOTICE.md](NOTICE.md) 与 [LICENSE](LICENSE)：
-
-- `astraisland-sdk-0.1.3.aar` — Required Notice: Copyright 2026 MuYuanXing / AstraIsland，PolyForm Noncommercial License 1.0.0（仅限非商业用途）。
-- `libxposed-api-102.jar`、`libxposed-interface-102.jar` — [io.github.libxposed](https://github.com/libxposed/libxposed)，Apache License 2.0。
-- `org.jetbrains.kotlin:kotlin-stdlib` — Apache License 2.0。
+- **SystemUI 反射 Hook 风险**：本模块在 `com.android.systemui` 内反射 Hook `AuthController`、`AuthContainerView`、`IBiometricSysuiReceiver`，并在白名单刷脸支付应用开启前摄期间按需核对顶层页。跨大版本 Android / 定制 ROM 更新可能存在适配差异。
+- **高级静默隐身选项（默认关闭）**：开启后会在免确认、非设备凭据的人脸支付场景下隐身系统底部弹窗并抑制屏下指纹光斑；内置纯指纹/需确认/凭据放行红线、全错误码自动退回与硬超时防死锁保护。
+- **应急恢复**：如遇系统界面或生物识别弹窗异常，请在 LSPosed 禁用 **Siderealocean** 并重启系统界面。
 
 ---
 
-## 商店提交页可直接使用的中文简介（含风险披露与分发授权）
+## 开源许可与第三方组件
 
-> **Siderealocean（v1.1.0）** 是一款运行于 `com.android.systemui` 的人脸支付动画增强模块，不注入任何支付 App、不保存或代填任何支付密码、不申请联网权限（零网络访问）。
->
-> **主要功能**：
-> - 支持通过星河岛官方公开 SDK 0.1.3（<https://astraflow.cc/island/>）推送人脸验证卡片与对勾/叉号收尾，并提供纯系统 `DisplayCutout` 独立自绘 60/120fps Face ID 动效双引擎（零星流内部逆向、不读取星流私有配置、不修改星流窗口透明度）；
-> - 覆盖标准 `BiometricPrompt` 支付验证与支付宝/微信/云闪付原生刷脸前摄场景（仅在白名单应用开启前摄时按需核对顶层页，平时零查询）；
-> - 提供默认关闭的高级选项，可按需在免确认、非设备凭据人脸支付场景下隐身系统底部弹窗并抑制屏下指纹光斑（内置纯指纹/需确认/凭据放行红线、全错误码自动退回与硬超时显形防死锁保护）。
->
-> **风险披露**：本模块仅作用域 `com.android.systemui`，通过 LSPosed（`exceptionMode=protective`）反射 Hook `AuthController`、`AuthContainerView`、`IBiometricSysuiReceiver` 并仅在前摄打开时按需调用 `ActivityTaskManager` 查询顶层页；仅含星河岛官方 SDK 普通权限 `com.astraflow.tool.island.permission.PUBLISH_ACTIVITY`（无危险权限与联网权限）。跨大版本系统或定制 ROM 更新可能存在界面适配差异或弹窗显示异常，开启高级静默弹窗选项前请知悉该风险；如遇异常请在 LSPosed 禁用本模块并重启 SystemUI。
->
-> **分发授权**：本软件为闭源专有软件，版权方已于仓库 `LICENSE` 明确授权官方模块商店/仓库原样托管并分发版权方签名的官方 Release APK 供个人非商业使用，禁止第三方修改、二改或重签名。
+- **Siderealocean 源码**：[Apache License, Version 2.0](LICENSE)
+- **第三方组件**（详见 [NOTICE.md](NOTICE.md)）：
+  - `astraisland-sdk-0.1.3.aar` — Copyright 2026 MuYuanXing / AstraIsland，**PolyForm Noncommercial License 1.0.0**（仅限非商业用途）
+  - `libxposed-api-102.jar` / `libxposed-interface-102.jar` — [io.github.libxposed](https://github.com/libxposed/libxposed)，**Apache License 2.0**
+  - `org.jetbrains.kotlin:kotlin-stdlib` — **Apache License 2.0**
+
+欢迎通过 [Issues](https://github.com/OnceILovedYouDear/Siderealocean/issues) 反馈适配问题或提交 Pull Request 共同完善更多原创动效版式！

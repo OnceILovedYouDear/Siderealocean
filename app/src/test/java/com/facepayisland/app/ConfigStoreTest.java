@@ -1,7 +1,10 @@
 package com.facepayisland.app;
 
+import com.facepayisland.core.AccentPreset;
 import com.facepayisland.core.AuthConstants;
+import com.facepayisland.core.CardSizePreset;
 import com.facepayisland.core.FacePayConfig;
+import com.facepayisland.core.OverlayTheme;
 
 import org.junit.Test;
 
@@ -29,6 +32,14 @@ public class ConfigStoreTest {
         assertFalse("Silent hide system dialog must default OFF", def.silentHideFacePayDialog);
         assertEquals(AuthConstants.DETECTING_TIMEOUT_MS, def.timeoutMs);
         assertEquals(0L, def.configVersion);
+        assertEquals(OverlayTheme.OCEAN_PRISM, def.overlayTheme);
+        assertEquals(AccentPreset.THEME_DEFAULT, def.accentPreset);
+        assertEquals(CardSizePreset.STANDARD, def.cardSize);
+        assertEquals(0, def.cardCornerDp);
+        assertEquals(26f, def.effectiveCornerDp(), 0.01f);
+        assertEquals(0, def.cardOffsetYDp);
+        assertTrue(def.particlesEnabled);
+        assertTrue(def.shakeEnabled);
     }
 
     @Test
@@ -42,7 +53,14 @@ public class ConfigStoreTest {
                 true,
                 true,
                 12000L,
-                42L
+                42L,
+                OverlayTheme.MECH_HUD,
+                AccentPreset.AMBER_GOLD,
+                CardSizePreset.LARGE,
+                34,
+                18,
+                false,
+                false
         );
         HashMap<String, Object> wire = ConfigStore.toMap(custom);
         FacePayConfig restored = ConfigStore.fromMap(wire);
@@ -56,6 +74,31 @@ public class ConfigStoreTest {
         assertTrue(restored.silentHideFacePayDialog);
         assertEquals(12000L, restored.timeoutMs);
         assertEquals(42L, restored.configVersion);
+        assertEquals(OverlayTheme.MECH_HUD, restored.overlayTheme);
+        assertEquals(AccentPreset.AMBER_GOLD, restored.accentPreset);
+        assertEquals(CardSizePreset.LARGE, restored.cardSize);
+        assertEquals(34, restored.cardCornerDp);
+        assertEquals(18, restored.cardOffsetYDp);
+        assertFalse(restored.particlesEnabled);
+        assertFalse(restored.shakeEnabled);
+    }
+
+    @Test
+    public void customizationFieldsClampToSafeBounds() {
+        FacePayConfig clampedLow = FacePayConfig.defaults()
+                .withCardCornerDp(-5)
+                .withCardOffsetYDp(-999);
+        assertEquals(0, clampedLow.cardCornerDp);
+        assertEquals(AuthConstants.CARD_OFFSET_Y_MIN_DP, clampedLow.cardOffsetYDp);
+
+        FacePayConfig clampedMinManual = FacePayConfig.defaults().withCardCornerDp(5);
+        assertEquals(AuthConstants.CARD_CORNER_MIN_DP, clampedMinManual.cardCornerDp);
+
+        FacePayConfig clampedHigh = FacePayConfig.defaults()
+                .withCardCornerDp(120)
+                .withCardOffsetYDp(999);
+        assertEquals(AuthConstants.CARD_CORNER_MAX_DP, clampedHigh.cardCornerDp);
+        assertEquals(AuthConstants.CARD_OFFSET_Y_MAX_DP, clampedHigh.cardOffsetYDp);
     }
 
     @Test

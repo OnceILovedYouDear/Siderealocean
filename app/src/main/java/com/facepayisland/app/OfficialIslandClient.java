@@ -9,6 +9,7 @@ import android.graphics.Path;
 import android.os.SystemClock;
 import android.util.Log;
 
+import com.astraisland.sdk.BuiltinSymbol;
 import com.astraisland.sdk.Capsule;
 import com.astraisland.sdk.CapsuleTrailing;
 import com.astraisland.sdk.DismissPolicy;
@@ -35,27 +36,42 @@ import java.util.concurrent.TimeUnit;
 /**
  * 星河岛官方公开 SDK 0.1.3 接入客户端（仅运行在 com.facepayisland App 进程）。
  *
- * 合规承诺：
- * - 100% 仅调用 com.astraisland.sdk.* 官方公开 API（https://astraflow.cc/island/）；
- * - 不读取任何星流私有文件、不扫描星流 DEX、不反射任何星流内部/混淆类、不修改星流窗口透明度；
- * - 全部 start()/update()/end() 均在后台线程调用，绝不阻塞主线程，并遵守 SDK 每秒 10 次节流约束。
+ * v1.3.0 根治修复：
+ * 1. 修复 Capsule.Builder.setLeadingTint() 用于 IslandImage.glyph() 时触发 SDK 校验异常
+ *    ("只有内置符号可以设置颜色。") 导致推岛静默失败的致命缺陷；
+ * 2. 新增 buildDetectingActivity() / buildHelpActivity() / buildFailRetryActivity()
+ *    可测纯构建方法，确保所有字段严格满足 SDK 0.1.3 约束；
+ * 3. 修复设置页「发送测试卡片」无反馈且仅留存 1.4s 遇星流默认“进入对应应用时隐藏”看不见的问题：
+ *    测试卡片延长留存至 6s 并在 UI 精确回显 IslandResult 与状态说明。
  */
 public final class OfficialIslandClient {
 
     private static final String TAG = BuildConfig.DEBUG ? "OfficialIslandSdk" : "System";
-    private static final long CONNECT_WAIT_TIMEOUT_MS = 280L;
+    private static final long CONNECT_WAIT_TIMEOUT_MS = 600L;
     private static final long HELP_MIN_INTERVAL_MS = 260L;
+    private static final long DEMO_HOLD_MS = 6000L;
 
     public static final class DispatchOutcome {
         public final boolean accepted;
         public final String stateName;
         public final String resultName;
+        public final String detail;
 
         public DispatchOutcome(boolean accepted, String stateName, String resultName) {
+            this(accepted, stateName, resultName, null);
+        }
+
+        public DispatchOutcome(boolean accepted, String stateName, String resultName, String detail) {
             this.accepted = accepted;
             this.stateName = stateName;
             this.resultName = resultName;
+            this.detail = detail;
         }
+    }
+
+    public interface DemoCallback {
+        void onStarted(DispatchOutcome startOutcome);
+        void onFinished(DispatchOutcome endOutcome);
     }
 
     private static volatile OfficialIslandClient sInstance;
@@ -124,13 +140,126 @@ public final class OfficialIslandClient {
     public DispatchOutcome ping() {
         try {
             ensureClientConnected();
-            waitBrieflyIfWaiting(180L);
+            waitBrieflyIfWaiting(240L);
             IslandClient.State st = currentState;
             return new DispatchOutcome(st == IslandClient.State.READY, st.name(), "PING");
         } catch (Throwable t) {
             Log.w(TAG, "ping err: " + t.getMessage());
-            return new DispatchOutcome(false, "ERROR", "ERROR");
+            return new DispatchOutcome(false, "ERROR", "ERROR", t.getMessage());
         }
+    }
+
+    /**
+     * 构造胶囊对象（供运行时与单元测试直接校验 SDK 0.1.3 规则）：
+     * 仅 BuiltinSymbol 允许调用 setLeadingTint；glyph/appIcon 绝不设置 leadingTint，
+     * 彻底杜绝 SDK 抛出 "只有内置符号可以设置颜色。"。
+     */
+    static Capsule buildCapsule(IslandImage leading,
+                                boolean isSymbol,
+                                String label,
+                                boolean breathing,
+                                CapsuleTrailing trailing,
+                                int tintColor) {
+        Capsule.Builder capBuilder = new Capsule.Builder(leading)
+                .setLabel(label)
+                .setBreathing(breathing)
+                .setTrailing(trailing);
+        if (isSymbol) {
+            capBuilder.setLeadingTint(tintColor);
+        }
+        return capBuilder.build();
+    }
+
+    /**
+     * 构造扫描中 IslandActivity（供运行时与单元测试直接校验 SDK 0.1.3 Builder 规则）。
+     * 关键：glyph 不得调用 setLeadingTint（仅 BuiltinSymbol 允许设 tint），否则 SDK 抛异常！
+     */
+    static IslandActivity buildDetectingActivity(IslandImage iconOrNull,
+                                                 String subtitle,
+                                                 long timeoutMs) {
+        long safeTimeout = clampTimeout(timeoutMs);
+        String safeSub = sanitizeShort(subtitle, "正在进行面容识别", 48);
+        boolean isSymbol = (iconOrNull == null);
+        IslandImage leading = isSymbol ? IslandImage.symbol(BuiltinSymbol.INFO) : iconOrNull;
+
+        Capsule capsule = buildCapsule(
+                leading, isSymbol, "面容验证", true,
+                CapsuleTrailing.busy(AuthConstants.COLOR_DETECT_CYAN),
+                AuthConstants.COLOR_DETECT_CYAN);
+
+        StatusCard card = new StatusCard.Builder("面容验证")
+                .setSubtitle(safeSub)
+                .setImage(leading)
+                .setValue(StatusValue.text("识别中"))
+                .build();
+
+        return new IslandActivity.Builder(
+                AuthConstants.ISLAND_ACTIVITY_ID, capsule, card)
+                .setPriority(Priority.HIGH)
+                .setAlertOnStart(true)
+                .setAlertOnUpdate(false)
+                .setLockScreenVisibility(LockScreenVisibility.HIDDEN)
+                .setAccentColor(AuthConstants.COLOR_DETECT_CYAN)
+                .setDismissPolicy(DismissPolicy.afterMillis(safeTimeout))
+                .setLandscapeText("面容验证")
+                .setContentDescription("面容支付验证中")
+                .build();
+    }
+
+    static IslandActivity buildHelpActivity(IslandImage iconOrNull, String helpText) {
+        String safeHelp = sanitizeShort(helpText, "请正对屏幕", 48);
+        boolean isSymbol = (iconOrNull == null);
+        IslandImage leading = isSymbol ? IslandImage.symbol(BuiltinSymbol.INFO) : iconOrNull;
+
+        Capsule capsule = buildCapsule(
+                leading, isSymbol, "面容验证", true,
+                CapsuleTrailing.busy(AuthConstants.COLOR_DETECT_CYAN),
+                AuthConstants.COLOR_DETECT_CYAN);
+
+        StatusCard card = new StatusCard.Builder("面容验证")
+                .setSubtitle(safeHelp)
+                .setImage(leading)
+                .setValue(StatusValue.text("识别中"))
+                .build();
+
+        return new IslandActivity.Builder(
+                AuthConstants.ISLAND_ACTIVITY_ID, capsule, card)
+                .setPriority(Priority.HIGH)
+                .setAlertOnStart(false)
+                .setAlertOnUpdate(false)
+                .setLockScreenVisibility(LockScreenVisibility.HIDDEN)
+                .setAccentColor(AuthConstants.COLOR_DETECT_CYAN)
+                .setDismissPolicy(DismissPolicy.afterMillis(AuthConstants.DETECTING_TIMEOUT_MS))
+                .setLandscapeText("面容验证")
+                .build();
+    }
+
+    static IslandActivity buildFailRetryActivity(IslandImage iconOrNull, String msg) {
+        String safeSub = sanitizeShort(msg, "请正对屏幕重试", 48);
+        boolean isSymbol = (iconOrNull == null);
+        IslandImage leading = isSymbol ? IslandImage.symbol(BuiltinSymbol.CLOSE) : iconOrNull;
+
+        Capsule capsule = buildCapsule(
+                leading, isSymbol, "面容未匹配", false,
+                CapsuleTrailing.text("请重试", AuthConstants.COLOR_FAIL_PINK),
+                AuthConstants.COLOR_FAIL_PINK);
+
+        StatusCard card = new StatusCard.Builder("面容未匹配")
+                .setSubtitle(safeSub)
+                .setImage(leading)
+                .setValue(StatusValue.text("请重试"))
+                .build();
+
+        return new IslandActivity.Builder(
+                AuthConstants.ISLAND_ACTIVITY_ID, capsule, card)
+                .setPriority(Priority.HIGH)
+                .setAlertOnStart(false)
+                .setAlertOnUpdate(false)
+                .setLockScreenVisibility(LockScreenVisibility.HIDDEN)
+                .setAccentColor(AuthConstants.COLOR_FAIL_PINK)
+                .setDismissPolicy(DismissPolicy.afterMillis(AuthConstants.DETECTING_TIMEOUT_MS))
+                .setLandscapeText("请重试")
+                .build();
     }
 
     /** 在后台线程触发官方星河岛扫描卡片（调用方应处于 Binder/后台线程）。 */
@@ -138,42 +267,17 @@ public final class OfficialIslandClient {
         try {
             ensureClientConnected();
             if (!waitBrieflyIfWaiting(CONNECT_WAIT_TIMEOUT_MS)) {
-                return new DispatchOutcome(false, currentState.name(), "NOT_READY");
+                return new DispatchOutcome(false, currentState.name(), "NOT_READY",
+                        "星河岛未就绪（当前状态：" + currentState.name() + "）");
             }
             IslandClient c = client;
             if (c == null || !c.isReady()) {
-                return new DispatchOutcome(false, currentState.name(), "NOT_CONNECTED");
+                return new DispatchOutcome(false, currentState.name(), "NOT_CONNECTED",
+                        "尚未连接到星河岛服务");
             }
 
-            long safeTimeout = clampTimeout(timeoutMs);
-            String safeSub = sanitizeShort(subtitle, "正在进行面容识别", 48);
-            IslandImage glyph = IslandImage.glyph(getOrCreateFaceGlyph());
-
-            Capsule capsule = new Capsule.Builder(glyph)
-                    .setLabel("面容验证")
-                    .setLeadingTint(AuthConstants.COLOR_DETECT_CYAN)
-                    .setBreathing(true)
-                    .setTrailing(CapsuleTrailing.busy(AuthConstants.COLOR_DETECT_CYAN))
-                    .build();
-
-            StatusCard card = new StatusCard.Builder("面容验证")
-                    .setSubtitle(safeSub)
-                    .setImage(glyph)
-                    .setValue(StatusValue.text("识别中"))
-                    .build();
-
-            IslandActivity activity = new IslandActivity.Builder(
-                    AuthConstants.ISLAND_ACTIVITY_ID, capsule, card)
-                    .setPriority(Priority.HIGH)
-                    .setAlertOnStart(true)
-                    .setAlertOnUpdate(false)
-                    .setLockScreenVisibility(LockScreenVisibility.HIDDEN)
-                    .setAccentColor(AuthConstants.COLOR_DETECT_CYAN)
-                    .setDismissPolicy(DismissPolicy.afterMillis(safeTimeout))
-                    .setLandscapeText("面容验证")
-                    .setContentDescription("面容支付验证中")
-                    .build();
-
+            IslandImage glyph = createFaceGlyphImageSafe();
+            IslandActivity activity = buildDetectingActivity(glyph, subtitle, timeoutMs);
             IslandResult result = c.start(activity);
             boolean ok = isAccepted(result);
             synchronized (lock) {
@@ -182,11 +286,11 @@ public final class OfficialIslandClient {
                     lastHelpUpdateAtMs = 0L;
                 }
             }
-            return new DispatchOutcome(ok, currentState.name(),
-                    result == null ? "NULL" : result.name());
+            String rName = result == null ? "NULL" : result.name();
+            return new DispatchOutcome(ok, currentState.name(), rName, explainResult(result));
         } catch (Throwable t) {
             Log.w(TAG, "startOrResume err: " + t.getMessage());
-            return new DispatchOutcome(false, currentState.name(), "EXCEPTION");
+            return new DispatchOutcome(false, currentState.name(), "EXCEPTION", t.getMessage());
         }
     }
 
@@ -209,36 +313,13 @@ public final class OfficialIslandClient {
                 return new DispatchOutcome(false, currentState.name(), "NOT_CONNECTED");
             }
 
-            String safeHelp = sanitizeShort(helpText, "请正对屏幕", 48);
-            IslandImage glyph = IslandImage.glyph(getOrCreateFaceGlyph());
-            Capsule capsule = new Capsule.Builder(glyph)
-                    .setLabel("面容验证")
-                    .setLeadingTint(AuthConstants.COLOR_DETECT_CYAN)
-                    .setBreathing(true)
-                    .setTrailing(CapsuleTrailing.busy(AuthConstants.COLOR_DETECT_CYAN))
-                    .build();
-            StatusCard card = new StatusCard.Builder("面容验证")
-                    .setSubtitle(safeHelp)
-                    .setImage(glyph)
-                    .setValue(StatusValue.text("识别中"))
-                    .build();
-            IslandActivity activity = new IslandActivity.Builder(
-                    AuthConstants.ISLAND_ACTIVITY_ID, capsule, card)
-                    .setPriority(Priority.HIGH)
-                    .setAlertOnStart(false)
-                    .setAlertOnUpdate(false)
-                    .setLockScreenVisibility(LockScreenVisibility.HIDDEN)
-                    .setAccentColor(AuthConstants.COLOR_DETECT_CYAN)
-                    .setDismissPolicy(DismissPolicy.afterMillis(AuthConstants.DETECTING_TIMEOUT_MS))
-                    .setLandscapeText("面容验证")
-                    .build();
-
+            IslandActivity activity = buildHelpActivity(createFaceGlyphImageSafe(), helpText);
             IslandResult result = c.update(activity);
             return new DispatchOutcome(isAccepted(result), currentState.name(),
-                    result == null ? "NULL" : result.name());
+                    result == null ? "NULL" : result.name(), explainResult(result));
         } catch (Throwable t) {
             Log.w(TAG, "updateHelp err: " + t.getMessage());
-            return new DispatchOutcome(false, currentState.name(), "EXCEPTION");
+            return new DispatchOutcome(false, currentState.name(), "EXCEPTION", t.getMessage());
         }
     }
 
@@ -255,36 +336,13 @@ public final class OfficialIslandClient {
                 return new DispatchOutcome(false, currentState.name(), "NOT_CONNECTED");
             }
 
-            String safeSub = sanitizeShort(msg, "请正对屏幕重试", 48);
-            IslandImage glyph = IslandImage.glyph(getOrCreateFaceGlyph());
-            Capsule capsule = new Capsule.Builder(glyph)
-                    .setLabel("面容未匹配")
-                    .setLeadingTint(AuthConstants.COLOR_FAIL_PINK)
-                    .setBreathing(false)
-                    .setTrailing(CapsuleTrailing.text("请重试", AuthConstants.COLOR_FAIL_PINK))
-                    .build();
-            StatusCard card = new StatusCard.Builder("面容未匹配")
-                    .setSubtitle(safeSub)
-                    .setImage(glyph)
-                    .setValue(StatusValue.text("请重试"))
-                    .build();
-            IslandActivity activity = new IslandActivity.Builder(
-                    AuthConstants.ISLAND_ACTIVITY_ID, capsule, card)
-                    .setPriority(Priority.HIGH)
-                    .setAlertOnStart(false)
-                    .setAlertOnUpdate(false)
-                    .setLockScreenVisibility(LockScreenVisibility.HIDDEN)
-                    .setAccentColor(AuthConstants.COLOR_FAIL_PINK)
-                    .setDismissPolicy(DismissPolicy.afterMillis(AuthConstants.DETECTING_TIMEOUT_MS))
-                    .setLandscapeText("请重试")
-                    .build();
-
+            IslandActivity activity = buildFailRetryActivity(createFaceGlyphImageSafe(), msg);
             IslandResult result = c.update(activity);
             return new DispatchOutcome(isAccepted(result), currentState.name(),
-                    result == null ? "NULL" : result.name());
+                    result == null ? "NULL" : result.name(), explainResult(result));
         } catch (Throwable t) {
             Log.w(TAG, "showFailRetry err: " + t.getMessage());
-            return new DispatchOutcome(false, currentState.name(), "EXCEPTION");
+            return new DispatchOutcome(false, currentState.name(), "EXCEPTION", t.getMessage());
         }
     }
 
@@ -303,26 +361,33 @@ public final class OfficialIslandClient {
         return endInternal(sessionId, null);
     }
 
-    /** 设置页手动测试按钮：在后台线程发送一次演示卡片并于 1.4s 后播对勾收尾。 */
-    public void runDemoFromUi(Runnable onDoneOnCaller) {
+    /**
+     * 设置页手动测试按钮：在后台线程发送演示卡片，立即回调真实 IslandResult，
+     * 并在 6 秒后播原生对勾收尾（预留充足时间供用户在星流开启“进入对应应用时隐藏”时切回桌面观察）。
+     */
+    public void runDemoFromUi(DemoCallback callback) {
         demoExecutor.execute(() -> {
             long demoSid = -SystemClock.uptimeMillis();
-            try {
-                DispatchOutcome r = startOrResume(demoSid, "官方 SDK 0.1.3 演示卡片", 5000L);
-                if (r.accepted) {
-                    try {
-                        Thread.sleep(1400L);
-                    } catch (InterruptedException ignored) {
-                    }
-                    endSuccess(demoSid);
+            DispatchOutcome startOut = startOrResume(demoSid, "官方 SDK 0.1.3 测试卡片", 9000L);
+            if (callback != null) {
+                try {
+                    callback.onStarted(startOut);
+                } catch (Throwable ignored) {
                 }
-            } catch (Throwable ignored) {
-            } finally {
-                if (onDoneOnCaller != null) {
-                    try {
-                        onDoneOnCaller.run();
-                    } catch (Throwable ignored) {
-                    }
+            }
+            DispatchOutcome endOut = startOut;
+            if (startOut.accepted) {
+                try {
+                    Thread.sleep(DEMO_HOLD_MS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                endOut = endSuccess(demoSid);
+            }
+            if (callback != null) {
+                try {
+                    callback.onFinished(endOut);
+                } catch (Throwable ignored) {
                 }
             }
         });
@@ -342,23 +407,24 @@ public final class OfficialIslandClient {
             }
             IslandResult result = c.end(AuthConstants.ISLAND_ACTIVITY_ID, outro);
             return new DispatchOutcome(isAccepted(result), currentState.name(),
-                    result == null ? "NULL" : result.name());
+                    result == null ? "NULL" : result.name(), explainResult(result));
         } catch (Throwable t) {
             Log.w(TAG, "endInternal err: " + t.getMessage());
-            return new DispatchOutcome(false, currentState.name(), "EXCEPTION");
+            return new DispatchOutcome(false, currentState.name(), "EXCEPTION", t.getMessage());
         }
     }
 
     private void ensureClientConnected() {
         synchronized (lock) {
             if (client != null) {
-                if (currentState == IslandClient.State.NOT_INSTALLED) {
-                    // 星流可能刚被安装或启用，重新探一次
-                    if (client.isHostInstalled()) {
-                        readyLatch = new CountDownLatch(1);
-                        currentState = IslandClient.State.WAITING;
-                        client.connect();
-                    }
+                IslandClient.State live = client.getState();
+                if (live != null) {
+                    currentState = live;
+                }
+                if (currentState == IslandClient.State.NOT_INSTALLED && client.isHostInstalled()) {
+                    readyLatch = new CountDownLatch(1);
+                    currentState = IslandClient.State.WAITING;
+                    client.connect();
                 }
                 return;
             }
@@ -434,6 +500,32 @@ public final class OfficialIslandClient {
         return result == IslandResult.OK || result == IslandResult.IMAGE_REJECTED;
     }
 
+    static String explainResult(IslandResult result) {
+        if (result == null) return "未收到星河岛响应";
+        switch (result) {
+            case OK:
+                return "星河岛已受理（OK）";
+            case IMAGE_REJECTED:
+                return "星河岛已受理，但图标被忽略（IMAGE_REJECTED）";
+            case SOURCE_DISABLED:
+                return "已被星流关闭：请到星流「外部应用」页开启 Siderealocean";
+            case NO_PERMISSION:
+                return "缺少 PUBLISH_ACTIVITY 权限，请重装应用";
+            case QUOTA_EXCEEDED:
+                return "本应用星河岛名额已满（最多 3 条）";
+            case RATE_LIMITED:
+                return "提交过于频繁（每秒上限 10 次）";
+            case BUSY:
+                return "星河岛正忙，请稍后重试";
+            case INVALID:
+                return "卡片参数无效或连接未就绪";
+            case NOT_CONNECTED:
+                return "星河岛未连接（请确认星流与星河岛已启用）";
+            default:
+                return result.name();
+        }
+    }
+
     private static long clampTimeout(long ms) {
         if (ms < 2000L) return 2000L;
         if (ms > 30000L) return 30000L;
@@ -448,6 +540,15 @@ public final class OfficialIslandClient {
             return trimmed.substring(0, maxChars);
         }
         return trimmed;
+    }
+
+    private IslandImage createFaceGlyphImageSafe() {
+        try {
+            Bitmap bmp = getOrCreateFaceGlyph();
+            return bmp != null ? IslandImage.glyph(bmp) : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     /** 64×64 纯白色单色极简 Face ID 矢量图标（满足 SDK 1..2048px、<8MB 规范）。 */
@@ -475,7 +576,6 @@ public final class OfficialIslandClient {
             float cr = 7f;
             float r = size - m;
 
-            // 四角框
             Path box = new Path();
             box.moveTo(m, m + arm);
             box.lineTo(m, m + cr);
@@ -498,11 +598,9 @@ public final class OfficialIslandClient {
             box.lineTo(m, r - arm);
             canvas.drawPath(box, p);
 
-            // 双眼
             canvas.drawLine(23f, 22f, 23f, 29f, p);
             canvas.drawLine(41f, 22f, 41f, 29f, p);
 
-            // 鼻梁与微笑弧线
             Path face = new Path();
             face.moveTo(32f, 23f);
             face.lineTo(32f, 35f);

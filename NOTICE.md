@@ -1,15 +1,31 @@
-# 第三方组件与版权声明（NOTICE）
+# Siderealocean NOTICE
 
-本软件包含以下第三方组件，继续适用其各自上游许可协议：
+Siderealocean
+Copyright 2026 Siderealocean Contributors
 
-1. **星河岛官方公开 SDK（`astraisland-sdk-0.1.3.aar`）**
-   - Required Notice: Copyright 2026 MuYuanXing / AstraIsland
-   - 来源：星河岛开发者网站 <https://astraflow.cc/island/> / `MuYuanXing/AstraIsland-Developers`
-   - 许可协议：PolyForm Noncommercial License 1.0.0（<https://polyformproject.org/licenses/noncommercial/1.0.0>），仅限非商业用途；用于商业用途须另行向版权方取得授权。
+This product's original source code is licensed under the Apache License,
+Version 2.0 (see [LICENSE](LICENSE)).
 
-2. **libxposed（`libxposed-api-102.jar`、`libxposed-interface-102.jar`）**
-   - 来源：<https://github.com/libxposed/libxposed>
-   - 许可协议：Apache License, Version 2.0（<https://www.apache.org/licenses/LICENSE-2.0>）
+---
 
-3. **Kotlin Standard Library（`org.jetbrains.kotlin:kotlin-stdlib`）**
-   - 许可协议：Apache License, Version 2.0（<https://www.apache.org/licenses/LICENSE-2.0>）
+## Third-Party Components & Separate Licenses
+
+The third-party binary artifacts bundled under `app/libs/` and declared Gradle
+dependencies are **NOT** covered by Siderealocean's Apache License 2.0 and
+remain governed by their respective upstream licenses:
+
+1. **AstraIsland Official Public SDK (`app/libs/astraisland-sdk-0.1.3.aar`)**
+   - Required Notice: `Copyright 2026 MuYuanXing / AstraIsland`
+   - Upstream: <https://astraflow.cc/island/> / `MuYuanXing/AstraIsland-Developers`
+   - License: **PolyForm Noncommercial License 1.0.0** (<https://polyformproject.org/licenses/noncommercial/1.0.0>)
+   - **Important**: Strictly for **noncommercial use only**. Any commercial use
+     of builds incorporating this AAR requires separate permission from its
+     copyright holder (or removing the `astraisland-sdk` dependency and using
+     only Siderealocean's standalone Apache-2.0 overlay engine).
+
+2. **libxposed (`app/libs/libxposed-api-102.jar`, `app/libs/libxposed-interface-102.jar`)**
+   - Upstream: <https://github.com/libxposed/libxposed>
+   - License: **Apache License, Version 2.0** (<https://www.apache.org/licenses/LICENSE-2.0>)
+
+3. **Kotlin Standard Library (`org.jetbrains.kotlin:kotlin-stdlib`)**
+   - License: **Apache License, Version 2.0** (<https://www.apache.org/licenses/LICENSE-2.0>)

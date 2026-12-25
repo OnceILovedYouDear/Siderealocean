@@ -3,8 +3,11 @@ package com.facepayisland.app;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import com.facepayisland.core.AccentPreset;
 import com.facepayisland.core.AuthConstants;
+import com.facepayisland.core.CardSizePreset;
 import com.facepayisland.core.FacePayConfig;
+import com.facepayisland.core.OverlayTheme;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -12,11 +15,10 @@ import java.util.Map;
 /**
  * 配置存储与双端同步中心（App ↔ SystemUI 无 Root 安全同步）。
  *
- * v1.1.0 修复与清理：
  * 1. 通过单调 configVersion + localDirty 标记，彻底解决离线修改配置在 LSPosed 重连后
  *    被远端旧配置覆盖复活的问题；
  * 2. 升级同步时主动擦除本地与远端可能残留的旧版微信密码相关键名；
- * 3. 彻底移除所有支付密码字段与星流逆向配置键。
+ * 3. v1.2.0 同步全部原创多主题与外观定制字段至 SystemUI。
  */
 public final class ConfigStore {
 
@@ -130,6 +132,15 @@ public final class ConfigStore {
                 FacePayConfig.KEY_SILENT_HIDE_FACE_PAY_DIALOG, def.silentHideFacePayDialog);
         long timeoutMs = sp.getLong(FacePayConfig.KEY_TIMEOUT_MS, AuthConstants.DETECTING_TIMEOUT_MS);
         long version = sp.getLong(FacePayConfig.KEY_CONFIG_VERSION, 0L);
+
+        String themeRaw = sp.getString(FacePayConfig.KEY_OVERLAY_THEME, def.overlayTheme.wireValue);
+        String accentRaw = sp.getString(FacePayConfig.KEY_ACCENT_PRESET, def.accentPreset.wireValue);
+        String sizeRaw = sp.getString(FacePayConfig.KEY_CARD_SIZE, def.cardSize.wireValue);
+        int cornerDp = sp.getInt(FacePayConfig.KEY_CARD_CORNER_DP, def.cardCornerDp);
+        int offsetYDp = sp.getInt(FacePayConfig.KEY_CARD_OFFSET_Y_DP, def.cardOffsetYDp);
+        boolean particles = sp.getBoolean(FacePayConfig.KEY_PARTICLES_ENABLED, def.particlesEnabled);
+        boolean shake = sp.getBoolean(FacePayConfig.KEY_SHAKE_ENABLED, def.shakeEnabled);
+
         return new FacePayConfig(
                 enabled,
                 FacePayConfig.RenderMode.fromWire(renderRaw),
@@ -139,7 +150,14 @@ public final class ConfigStore {
                 hidePureFace,
                 silentDlg,
                 timeoutMs,
-                version
+                version,
+                OverlayTheme.fromWire(themeRaw),
+                AccentPreset.fromWire(accentRaw),
+                CardSizePreset.fromWire(sizeRaw),
+                cornerDp,
+                offsetYDp,
+                particles,
+                shake
         );
     }
 
@@ -159,6 +177,15 @@ public final class ConfigStore {
                 FacePayConfig.KEY_SILENT_HIDE_FACE_PAY_DIALOG, def.silentHideFacePayDialog);
         long timeoutMs = readLong(map, FacePayConfig.KEY_TIMEOUT_MS, def.timeoutMs);
         long version = readLong(map, FacePayConfig.KEY_CONFIG_VERSION, 0L);
+
+        String themeRaw = readString(map, FacePayConfig.KEY_OVERLAY_THEME, def.overlayTheme.wireValue);
+        String accentRaw = readString(map, FacePayConfig.KEY_ACCENT_PRESET, def.accentPreset.wireValue);
+        String sizeRaw = readString(map, FacePayConfig.KEY_CARD_SIZE, def.cardSize.wireValue);
+        int cornerDp = readInt(map, FacePayConfig.KEY_CARD_CORNER_DP, def.cardCornerDp);
+        int offsetYDp = readInt(map, FacePayConfig.KEY_CARD_OFFSET_Y_DP, def.cardOffsetYDp);
+        boolean particles = readBool(map, FacePayConfig.KEY_PARTICLES_ENABLED, def.particlesEnabled);
+        boolean shake = readBool(map, FacePayConfig.KEY_SHAKE_ENABLED, def.shakeEnabled);
+
         return new FacePayConfig(
                 enabled,
                 FacePayConfig.RenderMode.fromWire(renderRaw),
@@ -168,7 +195,14 @@ public final class ConfigStore {
                 hidePureFace,
                 silentDlg,
                 timeoutMs,
-                version
+                version,
+                OverlayTheme.fromWire(themeRaw),
+                AccentPreset.fromWire(accentRaw),
+                CardSizePreset.fromWire(sizeRaw),
+                cornerDp,
+                offsetYDp,
+                particles,
+                shake
         );
     }
 
@@ -184,6 +218,13 @@ public final class ConfigStore {
         m.put(FacePayConfig.KEY_SILENT_HIDE_FACE_PAY_DIALOG, c.silentHideFacePayDialog);
         m.put(FacePayConfig.KEY_TIMEOUT_MS, c.timeoutMs);
         m.put(FacePayConfig.KEY_CONFIG_VERSION, c.configVersion);
+        m.put(FacePayConfig.KEY_OVERLAY_THEME, c.overlayTheme.wireValue);
+        m.put(FacePayConfig.KEY_ACCENT_PRESET, c.accentPreset.wireValue);
+        m.put(FacePayConfig.KEY_CARD_SIZE, c.cardSize.wireValue);
+        m.put(FacePayConfig.KEY_CARD_CORNER_DP, c.cardCornerDp);
+        m.put(FacePayConfig.KEY_CARD_OFFSET_Y_DP, c.cardOffsetYDp);
+        m.put(FacePayConfig.KEY_PARTICLES_ENABLED, c.particlesEnabled);
+        m.put(FacePayConfig.KEY_SHAKE_ENABLED, c.shakeEnabled);
         return m;
     }
 
@@ -262,6 +303,13 @@ public final class ConfigStore {
                     .putBoolean(FacePayConfig.KEY_SILENT_HIDE_FACE_PAY_DIALOG, config.silentHideFacePayDialog)
                     .putLong(FacePayConfig.KEY_TIMEOUT_MS, config.timeoutMs)
                     .putLong(FacePayConfig.KEY_CONFIG_VERSION, config.configVersion)
+                    .putString(FacePayConfig.KEY_OVERLAY_THEME, config.overlayTheme.wireValue)
+                    .putString(FacePayConfig.KEY_ACCENT_PRESET, config.accentPreset.wireValue)
+                    .putString(FacePayConfig.KEY_CARD_SIZE, config.cardSize.wireValue)
+                    .putInt(FacePayConfig.KEY_CARD_CORNER_DP, config.cardCornerDp)
+                    .putInt(FacePayConfig.KEY_CARD_OFFSET_Y_DP, config.cardOffsetYDp)
+                    .putBoolean(FacePayConfig.KEY_PARTICLES_ENABLED, config.particlesEnabled)
+                    .putBoolean(FacePayConfig.KEY_SHAKE_ENABLED, config.shakeEnabled)
                     .putBoolean(LOCAL_META_DIRTY, dirty)
                     .remove(FacePayConfig.LEGACY_KEY_WECHAT_PWD_ENVELOPE)
                     .remove(FacePayConfig.LEGACY_KEY_WECHAT_FACE_PAY)
@@ -280,6 +328,12 @@ public final class ConfigStore {
     private static String readString(Map<String, Object> m, String key, String fallback) {
         Object v = m.get(key);
         return v instanceof String ? (String) v : fallback;
+    }
+
+    private static int readInt(Map<String, Object> m, String key, int fallback) {
+        Object v = m.get(key);
+        if (v instanceof Number) return ((Number) v).intValue();
+        return fallback;
     }
 
     private static long readLong(Map<String, Object> m, String key, long fallback) {

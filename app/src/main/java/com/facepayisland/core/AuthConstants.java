@@ -81,9 +81,17 @@ public final class AuthConstants {
     public static final float CARD_WIDTH_DP = 120f;
     public static final float CARD_HEIGHT_DP = 96f;
     public static final float CARD_CORNER_DP = 26f;
+    public static final int CARD_CORNER_MIN_DP = 16;
+    public static final int CARD_CORNER_MAX_DP = 36;
+    public static final int CARD_OFFSET_Y_MIN_DP = -12;
+    public static final int CARD_OFFSET_Y_MAX_DP = 36;
     public static final float CARD_TOP_DP = 50f;
     public static final float ICON_SCALE = 0.46f;
     public static final float SPRING_BOUNCE = 55f;
+    public static final float SPRING_DAMPING_RATIO = 0.64f;
+    public static final float SPRING_ANGULAR_FREQ = 9.2f;
+    public static final long EXPAND_DURATION_MS = 340L;
+    public static final long STATE_MORPH_DURATION_MS = 180L;
 
     public static final long DETECTING_TIMEOUT_MS = 8000L;
     public static final long CONTENT_FADE_MS = 120L;
@@ -129,5 +137,32 @@ public final class AuthConstants {
     public static float computeShakeOffset(float progress, float amplitudePx) {
         float t = Math.max(0f, Math.min(1f, progress));
         return (float) (Math.sin(t * 5.0 * Math.PI) * amplitudePx * (1.0f - t));
+    }
+
+    /**
+     * 端点精确归一化的欠阻尼物理弹簧曲线（0 → 轻过冲 → 1），用于丝滑展开动画。
+     */
+    public static float computeSpringExpand(float progress) {
+        if (progress <= 0f) return 0f;
+        if (progress >= 1f) return 1f;
+        double zeta = SPRING_DAMPING_RATIO;
+        double omega = SPRING_ANGULAR_FREQ;
+        double omegaD = omega * Math.sqrt(1.0 - zeta * zeta);
+        double factor = zeta / Math.sqrt(1.0 - zeta * zeta);
+
+        double valT = 1.0 - Math.exp(-zeta * omega * progress)
+                * (Math.cos(omegaD * progress) + factor * Math.sin(omegaD * progress));
+        double valEnd = 1.0 - Math.exp(-zeta * omega)
+                * (Math.cos(omegaD) + factor * Math.sin(omegaD));
+        if (Math.abs(valEnd) < 1e-6) {
+            return progress;
+        }
+        return (float) (valT / valEnd);
+    }
+
+    public static float easeOutCubic(float t) {
+        float c = Math.max(0f, Math.min(1f, t));
+        float inv = 1f - c;
+        return 1f - inv * inv * inv;
     }
 }
