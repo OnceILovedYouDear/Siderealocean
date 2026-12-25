@@ -26,9 +26,9 @@ import com.facepayisland.core.AuthConstants;
 /**
  * 60/120fps 硬件加速原生 Canvas Face ID 支付动效卡片。
  *
- * 视觉与时间轴严格对齐星流 FACE_CARD 字节码实证基线（#9）：
+ * 视觉与时间轴规格：
  * - 卡片本体：120×96dp、26dp 圆角、纯黑底 #000000（四周预留透明抖动与弹性过冲安全边距）
- * - 弹性展开 / 收缩：OvershootInterpolator 映射 springBounce=55，contentFadeMs=120ms
+ * - 弹性展开 / 收缩：OvershootInterpolator，contentFadeMs=120ms
  * - 扫描态：青蓝旋转光环 + 极简 Face ID 矢量四角框 + 呼吸人脸线条 + 微粒子点阵 + Help 轻提示
  * - 成功态：#30D158 绿色对勾 PathMeasure 逐段描边 670ms + 停留 240ms + 收缩 180ms（总计 1.09s）
  * - 失败态：#F18F9E 珊瑚粉 + 5 半周期阻尼正弦抖动 sin(t*5π)*10dp*(1-t)，时长 480ms
@@ -628,7 +628,7 @@ public final class FacePayOverlayView extends View {
         canvas.drawOval(ringRect, ringPaint);
         ringPaint.setShader(null);
 
-        // 微粒子点阵（星流 particlesEnabled 基线）
+        // 微粒子点阵装饰
         for (int i = 0; i < 6; i++) {
             double rad = Math.toRadians(scanAngleDeg * 0.7f + i * 60.0);
             float orbit = ringR + (4.0f + 1.8f * (float) Math.sin(pulsePhase + i)) * density;

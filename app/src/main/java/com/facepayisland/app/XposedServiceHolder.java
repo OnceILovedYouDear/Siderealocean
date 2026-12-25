@@ -17,7 +17,7 @@ import io.github.libxposed.service.IXposedService;
 
 /**
  * 持有 LSPosed 框架推送的 IXposedService binder。
- * 提供激活状态查询、作用域校验/申请以及 libxposed API 102 RemotePreferences 底层读写通道。
+ * 仅管理 com.android.systemui 作用域与 libxposed API 102 RemotePreferences 通道。
  */
 public final class XposedServiceHolder {
 
@@ -57,7 +57,11 @@ public final class XposedServiceHolder {
 
     public static boolean available() {
         IXposedService svc = sService;
-        return svc != null && svc.asBinder() != null && svc.asBinder().isBinderAlive();
+        try {
+            return svc != null && svc.asBinder() != null && svc.asBinder().isBinderAlive();
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     public static String getFrameworkSummary() {
@@ -86,27 +90,18 @@ public final class XposedServiceHolder {
         return getScope().contains("com.android.systemui");
     }
 
-    public static boolean isWeChatInScope() {
-        return getScope().contains("com.tencent.mm");
-    }
-
     public static void requestSystemUiScope(IXposedScopeCallback callback) {
-        requestPackagesScope(Collections.singletonList("com.android.systemui"), callback);
-    }
-
-    public static void requestPackagesScope(List<String> packages, IXposedScopeCallback callback) {
         IXposedService svc = sService;
         if (svc == null) throw new IllegalStateException("XposedService not connected");
         try {
-            svc.requestScope(packages, callback);
+            svc.requestScope(Collections.singletonList("com.android.systemui"), callback);
         } catch (Throwable t) {
             throw new RuntimeException(t);
         }
     }
 
     /**
-     * 读取 libxposed API 102 RemotePreferences（LSPosed 2.2.2 实证线协议：
-     * requestRemotePreferences(group) → Bundle.getSerializable("map")）。
+     * 读取 libxposed API 102 RemotePreferences。
      */
     @SuppressWarnings({"unchecked", "deprecation"})
     public static Map<String, Object> readRemotePreferences(String group) {
@@ -134,8 +129,7 @@ public final class XposedServiceHolder {
     }
 
     /**
-     * 写入 libxposed API 102 RemotePreferences（LSPosed 2.2.2 实证线协议：
-     * Bundle diff.putSerializable("put", HashMap) → updateRemotePreferences(group, diff)）。
+     * 写入 libxposed API 102 RemotePreferences。
      */
     public static boolean writeRemotePreferences(String group, HashMap<String, Object> values) {
         IXposedService svc = sService;

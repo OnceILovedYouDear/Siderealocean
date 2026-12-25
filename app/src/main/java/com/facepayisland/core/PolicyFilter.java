@@ -11,7 +11,7 @@ import java.util.Set;
  *
  * 规则：
  * 1. 始终排除 com.android.systemui 与锁屏/核心系统验证组件（零干扰锁屏人脸解锁）。
- * 2. PAYMENT_FIRST（默认）：命中主流支付/电商/银行包名，或 PromptInfo 文本含 BioPay/支付/付款/交易/免密 等关键词。
+ * 2. PAYMENT_FIRST（默认）：命中主流支付/电商/银行包名，或 PromptInfo 文本含支付/付款/交易/免密等关键词。
  * 3. ALL_NON_SYSTEM：除系统保留包与锁屏外，所有用户应用的人脸弹窗均触发；系统钱包若命中支付关键词亦允许。
  */
 public final class PolicyFilter {
@@ -45,7 +45,7 @@ public final class PolicyFilter {
     /** 支付优先模式默认白名单：主流支付、电商与银行 App。 */
     private static final Set<String> PAYMENT_PACKAGES = Collections.unmodifiableSet(
             new HashSet<>(Arrays.asList(
-                    // 国民支付与电商
+                    // 主流支付与电商
                     "com.tencent.mm",                  // 微信
                     "com.eg.android.AlipayGphone",     // 支付宝
                     "com.unionpay",                    // 云闪付
@@ -59,7 +59,6 @@ public final class PolicyFilter {
                     "com.chinatelecom.bestpayclient",  // 翼支付
                     "com.finshell.wallet",             // OPPO/realme 钱包
                     "com.coloros.wallet",              // ColorOS 钱包
-                    "io.github.kiriashi.biopay",       // BioPay
                     // 主流银行
                     "com.icbc",                        // 工商银行
                     "com.chinamworld.main",            // 建设银行
@@ -83,7 +82,6 @@ public final class PolicyFilter {
 
     /** PromptInfo 文本中的支付强语义关键词（小写比对）。 */
     private static final String[] PAYMENT_KEYWORDS_LOWER = {
-            "biopay",
             "支付",
             "付款",
             "交易",

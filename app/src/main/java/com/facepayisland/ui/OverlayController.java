@@ -21,36 +21,26 @@ import com.facepayisland.core.AuthStateMachine;
 import com.facepayisland.core.CutoutGeometry;
 import com.facepayisland.core.FacePayConfig;
 
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.InputStreamReader;
 import java.lang.ref.WeakReference;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
- * SystemUI 进程内浮层窗口控制器。
+ * SystemUI 进程内独立自绘浮层窗口控制器。
  *
- * 核心特性（严格按 C2 架构与 #9/#10/#11 实证实现）：
+ * 合规与稳定性保证：
  * - 全程在 SystemUI 主线程按需 addView，结束即 removeViewImmediate，绝不常驻；
- * - 窗口层级回退栈：TYPE_NAVIGATION_BAR_PANEL (2024) → TYPE_SYSTEM_ERROR (2010)
- *   → TYPE_STATUS_BAR_SUB_PANEL (2017)，始终压住星流 2017；
- * - 反射调用 LayoutParams.setTrustedOverlay() + Flags 0x01080338（透传触摸不抢焦点）
- *   + LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES；
- * - 解析星流 island_app.xml（不可读时优雅回退 DisplayCutout + 屏宽居中）；
- * - 仅在 WRAP_CUTOUT（包孔模式）且开启淡隐时，按窗口标题 "AstraIsland" 临时把星流根 View
- *   alpha 置 0f，并在 finally / 退场 / 超时 100% 恢复原 alpha（默认 1f）。
+ * - 仅操作本模块自建的独立浮层窗口（绝不读取任何星流私有配置、绝不反射 WindowManagerGlobal、
+ *   绝不篡改星流或任何第三方窗口的透明度）；
+ * - 仅基于 Android 系统公开 WindowMetrics / DisplayCutout 计算挖孔位置。
  */
 public final class OverlayController {
 
     private static final String TAG = BuildConfig.DEBUG ? "FacePayOverlay" : "System";
-    private static final String WINDOW_TITLE = "FacePayIsland";
+    private static final String WINDOW_TITLE = "SiderealoceanFacePay";
 
     private static final int[] WINDOW_TYPES = {
-            AuthConstants.WINDOW_TYPE_NAVIGATION_BAR_PANEL, // 2024（首选，稳压星流 2017）
+            AuthConstants.WINDOW_TYPE_NAVIGATION_BAR_PANEL, // 2024
             AuthConstants.WINDOW_TYPE_SYSTEM_ERROR,         // 2010
             AuthConstants.WINDOW_TYPE_STATUS_BAR_SUB_PANEL  // 2017
     };
@@ -70,11 +60,7 @@ public final class OverlayController {
     private long attachedRequestId = -1L;
     private Runnable activeTimeoutRunnable;
 
-    // 星流主岛淡隐恢复状态（确保 finally / 退场 / 超时 100% 还原）
-    private WeakReference<View> fadedAstraViewRef;
-    private float fadedAstraOriginalAlpha = 1f;
-
-    // 纯人脸原生 Lottie 图标隐藏恢复状态（仅纯人脸 [4] 才允许非空）
+    // 纯人脸原生图标隐藏恢复状态（仅在用户主动开启纯人脸隐藏选项且为纯人脸 [4] 时非空）
     private WeakReference<View> hiddenNativeIconRef;
     private float hiddenNativeIconOriginalAlpha = 1f;
 
@@ -86,18 +72,22 @@ public final class OverlayController {
         this.sink = sink;
     }
 
-    /** 执行状态机输出的一批指令（强制切主线程）。 */
+    /** 执行状态机输出的一批指令（强制切主线程并隔离异常）。 */
     public void dispatch(List<AuthStateMachine.Command> commands, FacePayConfig config) {
         if (commands == null || commands.isEmpty()) return;
         final FacePayConfig cfg = config == null ? FacePayConfig.defaults() : config;
         runOnMain(() -> {
             for (AuthStateMachine.Command cmd : commands) {
-                executeCommandOnMain(cmd, cfg);
+                try {
+                    executeCommandOnMain(cmd, cfg);
+                } catch (Throwable t) {
+                    Log.w(TAG, "executeCommand err: " + t.getMessage());
+                }
             }
         });
     }
 
-    /** 仅在纯人脸弹窗且开启开关时，将原生 LottieAnimationView (biometric_icon) alpha 设为 0f。 */
+    /** 仅在纯人脸弹窗且用户开启开关时，将原生 id/biometric_icon alpha 设为 0f。 */
     public void hidePureFaceNativeIcon(View iconView) {
         if (iconView == null) return;
         runOnMain(() -> {
@@ -116,14 +106,13 @@ public final class OverlayController {
                 }
                 iconView.setAlpha(0f);
                 hiddenNativeIconRef = new WeakReference<>(iconView);
-                Log.d(TAG, "pure-face biometric_icon alpha=0f");
             } catch (Throwable t) {
                 Log.w(TAG, "hidePureFaceNativeIcon fail", t);
             }
         });
     }
 
-    /** 强制清理全部窗口、定时器和临时 alpha 状态（热重载/异常处理兜底）。 */
+    /** 强制清理全部窗口、定时器和临时 alpha 状态（热重载/锁屏/异常兜底）。 */
     public void forceCleanup() {
         runOnMain(() -> {
             cancelTimeoutOnMain();
@@ -132,6 +121,7 @@ public final class OverlayController {
     }
 
     private void executeCommandOnMain(AuthStateMachine.Command cmd, FacePayConfig config) {
+        if (cmd == null) return;
         switch (cmd.type) {
             case SHOW_DETECTING:
                 showOverlayOnMain(cmd.requestId, config);
@@ -193,10 +183,9 @@ public final class OverlayController {
             Log.w(TAG, "WindowManager unavailable");
             return;
         }
-        // 清理可能残留的旧会话视图（并保证恢复星流 alpha）
         removeOverlayOnMain();
 
-        CutoutGeometry geometry = resolveGeometry();
+        CutoutGeometry geometry = resolveSystemGeometry();
         CutoutGeometry.CardBounds bounds = geometry.computeCardBounds(config.positionMode);
 
         FacePayOverlayView view = new FacePayOverlayView(appContext, geometry.cardCornerDp);
@@ -220,12 +209,6 @@ public final class OverlayController {
 
         boolean added = false;
         try {
-            if (config.positionMode == FacePayConfig.PositionMode.WRAP_CUTOUT
-                    && config.fadeAstraIslandOnWrap
-                    && !bounds.landscape) {
-                maybeFadeAstraIslandOnMain(bounds.width);
-            }
-
             for (int type : WINDOW_TYPES) {
                 WindowManager.LayoutParams lp = buildLayoutParams(type, winX, winY, winW, winH);
                 try {
@@ -247,7 +230,6 @@ public final class OverlayController {
             }
         } finally {
             if (!added) {
-                restoreAstraIslandOnMain();
                 restoreNativeIconOnMain();
             }
         }
@@ -272,8 +254,6 @@ public final class OverlayController {
                 }
             }
         } finally {
-            // 无论 removeView 是否抛出异常，100% 恢复星流与原生图标 alpha
-            restoreAstraIslandOnMain();
             restoreNativeIconOnMain();
         }
     }
@@ -283,7 +263,10 @@ public final class OverlayController {
         long safeDelay = Math.max(500L, delayMs);
         activeTimeoutRunnable = () -> {
             activeTimeoutRunnable = null;
-            sink.onTimeoutFired(requestId);
+            try {
+                sink.onTimeoutFired(requestId);
+            } catch (Throwable ignored) {
+            }
         };
         mainHandler.postDelayed(activeTimeoutRunnable, safeDelay);
     }
@@ -304,7 +287,6 @@ public final class OverlayController {
         lp.setTitle(WINDOW_TITLE);
         lp.layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        // 反射标记受信任浮层，避免系统隐藏或阻挡下层敏感触摸
         try {
             Method setTrusted = WindowManager.LayoutParams.class.getMethod("setTrustedOverlay");
             setTrusted.invoke(lp);
@@ -313,7 +295,8 @@ public final class OverlayController {
         return lp;
     }
 
-    private CutoutGeometry resolveGeometry() {
+    /** 严格仅使用 Android 系统公开 DisplayMetrics / WindowMetrics / DisplayCutout 获取几何。 */
+    private CutoutGeometry resolveSystemGeometry() {
         DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
         int screenW = dm.widthPixels;
         int screenH = dm.heightPixels;
@@ -342,75 +325,8 @@ public final class OverlayController {
             }
         }
 
-        String astraXml = readFileSafe(AuthConstants.ASTRA_ISLAND_PREFS_PATH);
-        return CutoutGeometry.fromAstraXmlOrFallback(
-                astraXml, screenW, screenH, density, cutCenterX, cutTop, cutBottom);
-    }
-
-    /**
-     * 包孔模式可选增强：同在 com.android.systemui 进程内通过 WindowManagerGlobal
-     * 按窗口标题 "AstraIsland" 定位星流根 View（不依赖任何混淆类名），
-     * 仅在检测到其 VISIBLE 且宽度大于卡片宽度时做临时 alpha=0f。
-     */
-    private void maybeFadeAstraIslandOnMain(int cardWidthPx) {
-        restoreAstraIslandOnMain();
-        try {
-            Class<?> wmgCls = Class.forName("android.view.WindowManagerGlobal");
-            Method getInst = wmgCls.getDeclaredMethod("getInstance");
-            getInst.setAccessible(true);
-            Object wmg = getInst.invoke(null);
-            if (wmg == null) return;
-
-            Field viewsField = wmgCls.getDeclaredField("mViews");
-            Field paramsField = wmgCls.getDeclaredField("mParams");
-            viewsField.setAccessible(true);
-            paramsField.setAccessible(true);
-
-            Object viewsObj = viewsField.get(wmg);
-            Object paramsObj = paramsField.get(wmg);
-            if (!(viewsObj instanceof List) || !(paramsObj instanceof List)) return;
-
-            List<?> views = (List<?>) viewsObj;
-            List<?> params = (List<?>) paramsObj;
-            int count = Math.min(views.size(), params.size());
-
-            for (int i = 0; i < count; i++) {
-                Object pObj = params.get(i);
-                Object vObj = views.get(i);
-                if (!(pObj instanceof WindowManager.LayoutParams) || !(vObj instanceof View)) {
-                    continue;
-                }
-                WindowManager.LayoutParams lp = (WindowManager.LayoutParams) pObj;
-                CharSequence title = lp.getTitle();
-                if (title != null && AuthConstants.ASTRA_ISLAND_WINDOW_TITLE.equals(title.toString())) {
-                    View astraView = (View) vObj;
-                    if (astraView.getVisibility() == View.VISIBLE && astraView.getWidth() > cardWidthPx) {
-                        float orig = astraView.getAlpha();
-                        fadedAstraOriginalAlpha = orig <= 0f ? 1f : orig;
-                        fadedAstraViewRef = new WeakReference<>(astraView);
-                        astraView.setAlpha(0f);
-                        Log.d(TAG, "faded AstraIsland temporarily, origAlpha=" + fadedAstraOriginalAlpha);
-                    }
-                    break;
-                }
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "maybeFadeAstraIsland skipped: " + t.getMessage());
-        }
-    }
-
-    private void restoreAstraIslandOnMain() {
-        WeakReference<View> ref = fadedAstraViewRef;
-        fadedAstraViewRef = null;
-        if (ref == null) return;
-        View v = ref.get();
-        if (v != null) {
-            try {
-                v.setAlpha(fadedAstraOriginalAlpha > 0f ? fadedAstraOriginalAlpha : 1f);
-            } catch (Throwable ignored) {
-            }
-        }
-        fadedAstraOriginalAlpha = 1f;
+        return CutoutGeometry.fromDisplayCutout(
+                screenW, screenH, density, cutCenterX, cutTop, cutBottom);
     }
 
     private void restoreNativeIconOnMain() {
@@ -428,26 +344,17 @@ public final class OverlayController {
     }
 
     private void runOnMain(Runnable r) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            r.run();
-        } else {
-            mainHandler.post(r);
-        }
-    }
-
-    private static String readFileSafe(String path) {
-        File f = new File(path);
-        if (!f.exists() || !f.canRead()) return null;
-        StringBuilder sb = new StringBuilder();
-        try (BufferedReader br = new BufferedReader(
-                new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = br.readLine()) != null) {
-                sb.append(line).append('\n');
+        Runnable safe = () -> {
+            try {
+                r.run();
+            } catch (Throwable t) {
+                Log.w(TAG, "overlay main task err: " + t.getMessage());
             }
-            return sb.toString();
-        } catch (Throwable ignored) {
-            return null;
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            safe.run();
+        } else {
+            mainHandler.post(safe);
         }
     }
 }

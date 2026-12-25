@@ -2,34 +2,64 @@ package com.facepayisland.core;
 
 /**
  * 模块运行时配置（不可变值对象，纯 Java，零 Android 依赖）。
+ *
+ * v1.1.0 合规精简：
+ * - 彻底移除所有支付密码保存/代填配置与星流内部逆向配置；
+ * - 新增 RenderMode 三档合规渲染策略（星河岛官方公开 SDK 0.1.3 / 独立自绘双引擎）；
+ * - 静默隐藏系统生物识别弹窗默认关闭（opt-in 高级选项）；
+ * - 新增单调 configVersion，彻底杜绝离线修改配置在重连后被远端旧值覆盖。
  */
 public final class FacePayConfig {
 
     public static final String PREFS_GROUP = "facepay_config";
 
     public static final String KEY_ENABLED = "enabled";
+    public static final String KEY_RENDER_MODE = "render_mode";
     public static final String KEY_TRIGGER_MODE = "trigger_mode";
     public static final String KEY_POSITION_MODE = "position_mode";
-    public static final String KEY_HIDE_NATIVE_ICON_PURE_FACE = "hide_native_icon_pure_face";
-    public static final String KEY_FADE_ASTRA_ON_WRAP = "fade_astra_on_wrap";
-    public static final String KEY_TIMEOUT_MS = "timeout_ms";
-    /** v0.2.0: 优先复用星流本体原生人脸动画（不可用时无缝降级自绘）。 */
-    public static final String KEY_PREFER_ASTRAFLOW_NATIVE = "prefer_astraflow_native";
-    /** v0.2.0: 触发源 B — 零侵入监听支付宝 FaceXActivity / 微信原生刷脸前摄。 */
     public static final String KEY_NATIVE_CAMERA_FACE_ENABLED = "native_camera_face_enabled";
-    /** v0.3.0: 静默隐藏本模块拉起的系统底部生物识别弹窗并封堵 0 屏下指纹光斑（默认开）。 */
-    public static final String KEY_SILENT_HIDE_SYSTEM_DIALOG = "silent_hide_system_dialog";
-    /** v0.3.0: 高级开关 — 对所有命中的支付 App 含人脸系统弹窗均静默隐身（默认关）。 */
-    public static final String KEY_SILENT_HIDE_ALL_FACE_PAY_DIALOG = "silent_hide_all_face_pay_dialog";
-    /** v0.3.0: 微信纯面部支付开关（默认关，录密后开启）。 */
-    public static final String KEY_WECHAT_FACE_PAY_ENABLED = "wechat_face_pay_enabled";
-    /** v0.3.0: 微信支付 6 位密码的 AES-256-GCM 密文信封（绝不输出到日志）。 */
-    public static final String KEY_WECHAT_PWD_ENVELOPE = "wechat_pwd_envelope";
+    public static final String KEY_HIDE_NATIVE_ICON_PURE_FACE = "hide_native_icon_pure_face";
+    public static final String KEY_SILENT_HIDE_FACE_PAY_DIALOG = "silent_hide_face_pay_dialog";
+    public static final String KEY_TIMEOUT_MS = "timeout_ms";
+    public static final String KEY_CONFIG_VERSION = "config_version";
+
+    // 旧版敏感/废弃键名（仅用于升级同步时主动擦除远端与本地遗留，不再读取业务含义）
+    public static final String LEGACY_KEY_WECHAT_FACE_PAY = "wechat_face_pay_enabled";
+    public static final String LEGACY_KEY_WECHAT_PWD_ENVELOPE = "wechat_pwd_envelope";
+    public static final String LEGACY_KEY_PREFER_ASTRA_NATIVE = "prefer_astraflow_native";
+    public static final String LEGACY_KEY_FADE_ASTRA_ON_WRAP = "fade_astra_on_wrap";
+    public static final String LEGACY_KEY_SILENT_HIDE_SYSTEM_DIALOG = "silent_hide_system_dialog";
+    public static final String LEGACY_KEY_SILENT_HIDE_ALL = "silent_hide_all_face_pay_dialog";
+
+    public enum RenderMode {
+        /** 默认推荐：优先使用星河岛官方公开 SDK 0.1.3 投岛，未安装/未就绪/未授权时自动回退独立自绘。 */
+        OFFICIAL_SDK_WITH_FALLBACK("official_sdk_with_fallback"),
+        /** 仅使用星河岛官方公开 SDK 0.1.3 投岛（不挂载 SystemUI 自绘浮层）。 */
+        OFFICIAL_SDK_ONLY("official_sdk_only"),
+        /** 仅使用基于系统 DisplayCutout 的独立自绘 60/120fps Face ID 动效卡片。 */
+        OVERLAY_ONLY("overlay_only");
+
+        public final String wireValue;
+
+        RenderMode(String wireValue) {
+            this.wireValue = wireValue;
+        }
+
+        public static RenderMode fromWire(String raw) {
+            if (OFFICIAL_SDK_ONLY.wireValue.equalsIgnoreCase(raw)) {
+                return OFFICIAL_SDK_ONLY;
+            }
+            if (OVERLAY_ONLY.wireValue.equalsIgnoreCase(raw)) {
+                return OVERLAY_ONLY;
+            }
+            return OFFICIAL_SDK_WITH_FALLBACK;
+        }
+    }
 
     public enum TriggerMode {
         /** 支付优先模式（默认）：命中主流支付/银行包名或 PromptInfo 支付关键词。 */
         PAYMENT_FIRST("payment_first"),
-        /** 全非系统应用模式：除系统与锁屏外所有应用的人脸 BiometricPrompt 均触发。 */
+        /** 全非系统应用模式：除系统与锁屏外所有用户应用的人脸 BiometricPrompt 均触发。 */
         ALL_NON_SYSTEM("all_non_system");
 
         public final String wireValue;
@@ -47,9 +77,9 @@ public final class FacePayConfig {
     }
 
     public enum PositionMode {
-        /** 摄像头下方居中展开（默认，零侵入避让星流宽胶囊）。 */
+        /** 摄像头下方居中展开（默认，避免遮挡前置挖孔与顶部状态带）。 */
         BELOW_CUTOUT("below_cutout"),
-        /** 居中包孔模式（包裹前摄挖孔，必要时可临时淡隐星流宽胶囊）。 */
+        /** 居中包孔模式（包裹前置摄像头挖孔，不修改任何第三方窗口透明度）。 */
         WRAP_CUTOUT("wrap_cutout");
 
         public final String wireValue;
@@ -67,174 +97,101 @@ public final class FacePayConfig {
     }
 
     public final boolean enabled;
+    public final RenderMode renderMode;
     public final TriggerMode triggerMode;
     public final PositionMode positionMode;
-    public final boolean hideNativeIconPureFace;
-    public final boolean fadeAstraIslandOnWrap;
-    public final long timeoutMs;
-    public final boolean preferAstraFlowNative;
     public final boolean nativeCameraFaceEnabled;
-    public final boolean silentHideSystemDialog;
-    public final boolean silentHideAllFacePayDialog;
-    public final boolean wechatFacePayEnabled;
-    public final String wechatPwdEnvelope;
+    public final boolean hideNativeIconPureFace;
+    public final boolean silentHideFacePayDialog;
+    public final long timeoutMs;
+    public final long configVersion;
 
     public FacePayConfig(boolean enabled,
+                         RenderMode renderMode,
                          TriggerMode triggerMode,
                          PositionMode positionMode,
-                         boolean hideNativeIconPureFace,
-                         boolean fadeAstraIslandOnWrap,
-                         long timeoutMs) {
-        this(enabled, triggerMode, positionMode, hideNativeIconPureFace,
-                fadeAstraIslandOnWrap, timeoutMs, true, true, true, false, false, "");
-    }
-
-    public FacePayConfig(boolean enabled,
-                         TriggerMode triggerMode,
-                         PositionMode positionMode,
-                         boolean hideNativeIconPureFace,
-                         boolean fadeAstraIslandOnWrap,
-                         long timeoutMs,
-                         boolean preferAstraFlowNative,
-                         boolean nativeCameraFaceEnabled) {
-        this(enabled, triggerMode, positionMode, hideNativeIconPureFace,
-                fadeAstraIslandOnWrap, timeoutMs, preferAstraFlowNative,
-                nativeCameraFaceEnabled, true, false, false, "");
-    }
-
-    public FacePayConfig(boolean enabled,
-                         TriggerMode triggerMode,
-                         PositionMode positionMode,
-                         boolean hideNativeIconPureFace,
-                         boolean fadeAstraIslandOnWrap,
-                         long timeoutMs,
-                         boolean preferAstraFlowNative,
                          boolean nativeCameraFaceEnabled,
-                         boolean silentHideSystemDialog,
-                         boolean silentHideAllFacePayDialog,
-                         boolean wechatFacePayEnabled,
-                         String wechatPwdEnvelope) {
+                         boolean hideNativeIconPureFace,
+                         boolean silentHideFacePayDialog,
+                         long timeoutMs,
+                         long configVersion) {
         this.enabled = enabled;
+        this.renderMode = renderMode == null ? RenderMode.OFFICIAL_SDK_WITH_FALLBACK : renderMode;
         this.triggerMode = triggerMode == null ? TriggerMode.PAYMENT_FIRST : triggerMode;
         this.positionMode = positionMode == null ? PositionMode.BELOW_CUTOUT : positionMode;
-        this.hideNativeIconPureFace = hideNativeIconPureFace;
-        this.fadeAstraIslandOnWrap = fadeAstraIslandOnWrap;
-        this.timeoutMs = clampTimeout(timeoutMs);
-        this.preferAstraFlowNative = preferAstraFlowNative;
         this.nativeCameraFaceEnabled = nativeCameraFaceEnabled;
-        this.silentHideSystemDialog = silentHideSystemDialog;
-        this.silentHideAllFacePayDialog = silentHideAllFacePayDialog;
-        this.wechatFacePayEnabled = wechatFacePayEnabled;
-        this.wechatPwdEnvelope = wechatPwdEnvelope == null ? "" : wechatPwdEnvelope;
+        this.hideNativeIconPureFace = hideNativeIconPureFace;
+        this.silentHideFacePayDialog = silentHideFacePayDialog;
+        this.timeoutMs = clampTimeout(timeoutMs);
+        this.configVersion = Math.max(0L, configVersion);
     }
 
     public static FacePayConfig defaults() {
         return new FacePayConfig(
                 true,
+                RenderMode.OFFICIAL_SDK_WITH_FALLBACK,
                 TriggerMode.PAYMENT_FIRST,
                 PositionMode.BELOW_CUTOUT,
-                false,
                 true,
+                false,
+                false,
                 AuthConstants.DETECTING_TIMEOUT_MS,
-                true,
-                true,
-                true,
-                false,
-                false,
-                ""
+                0L
         );
     }
 
-    public boolean hasWeChatPassword() {
-        return PasswordVault.isValidEnvelopeFormat(wechatPwdEnvelope);
+    public FacePayConfig withEnabled(boolean v) {
+        return new FacePayConfig(v, renderMode, triggerMode, positionMode,
+                nativeCameraFaceEnabled, hideNativeIconPureFace,
+                silentHideFacePayDialog, timeoutMs, configVersion);
     }
 
-    public FacePayConfig withEnabled(boolean v) {
-        return new FacePayConfig(v, triggerMode, positionMode,
-                hideNativeIconPureFace, fadeAstraIslandOnWrap, timeoutMs,
-                preferAstraFlowNative, nativeCameraFaceEnabled,
-                silentHideSystemDialog, silentHideAllFacePayDialog,
-                wechatFacePayEnabled, wechatPwdEnvelope);
+    public FacePayConfig withRenderMode(RenderMode v) {
+        return new FacePayConfig(enabled, v, triggerMode, positionMode,
+                nativeCameraFaceEnabled, hideNativeIconPureFace,
+                silentHideFacePayDialog, timeoutMs, configVersion);
     }
 
     public FacePayConfig withTriggerMode(TriggerMode v) {
-        return new FacePayConfig(enabled, v, positionMode,
-                hideNativeIconPureFace, fadeAstraIslandOnWrap, timeoutMs,
-                preferAstraFlowNative, nativeCameraFaceEnabled,
-                silentHideSystemDialog, silentHideAllFacePayDialog,
-                wechatFacePayEnabled, wechatPwdEnvelope);
+        return new FacePayConfig(enabled, renderMode, v, positionMode,
+                nativeCameraFaceEnabled, hideNativeIconPureFace,
+                silentHideFacePayDialog, timeoutMs, configVersion);
     }
 
     public FacePayConfig withPositionMode(PositionMode v) {
-        return new FacePayConfig(enabled, triggerMode, v,
-                hideNativeIconPureFace, fadeAstraIslandOnWrap, timeoutMs,
-                preferAstraFlowNative, nativeCameraFaceEnabled,
-                silentHideSystemDialog, silentHideAllFacePayDialog,
-                wechatFacePayEnabled, wechatPwdEnvelope);
-    }
-
-    public FacePayConfig withHideNativeIconPureFace(boolean v) {
-        return new FacePayConfig(enabled, triggerMode, positionMode,
-                v, fadeAstraIslandOnWrap, timeoutMs,
-                preferAstraFlowNative, nativeCameraFaceEnabled,
-                silentHideSystemDialog, silentHideAllFacePayDialog,
-                wechatFacePayEnabled, wechatPwdEnvelope);
-    }
-
-    public FacePayConfig withFadeAstraIslandOnWrap(boolean v) {
-        return new FacePayConfig(enabled, triggerMode, positionMode,
-                hideNativeIconPureFace, v, timeoutMs,
-                preferAstraFlowNative, nativeCameraFaceEnabled,
-                silentHideSystemDialog, silentHideAllFacePayDialog,
-                wechatFacePayEnabled, wechatPwdEnvelope);
-    }
-
-    public FacePayConfig withPreferAstraFlowNative(boolean v) {
-        return new FacePayConfig(enabled, triggerMode, positionMode,
-                hideNativeIconPureFace, fadeAstraIslandOnWrap, timeoutMs,
-                v, nativeCameraFaceEnabled,
-                silentHideSystemDialog, silentHideAllFacePayDialog,
-                wechatFacePayEnabled, wechatPwdEnvelope);
+        return new FacePayConfig(enabled, renderMode, triggerMode, v,
+                nativeCameraFaceEnabled, hideNativeIconPureFace,
+                silentHideFacePayDialog, timeoutMs, configVersion);
     }
 
     public FacePayConfig withNativeCameraFaceEnabled(boolean v) {
-        return new FacePayConfig(enabled, triggerMode, positionMode,
-                hideNativeIconPureFace, fadeAstraIslandOnWrap, timeoutMs,
-                preferAstraFlowNative, v,
-                silentHideSystemDialog, silentHideAllFacePayDialog,
-                wechatFacePayEnabled, wechatPwdEnvelope);
+        return new FacePayConfig(enabled, renderMode, triggerMode, positionMode,
+                v, hideNativeIconPureFace,
+                silentHideFacePayDialog, timeoutMs, configVersion);
     }
 
-    public FacePayConfig withSilentHideSystemDialog(boolean v) {
-        return new FacePayConfig(enabled, triggerMode, positionMode,
-                hideNativeIconPureFace, fadeAstraIslandOnWrap, timeoutMs,
-                preferAstraFlowNative, nativeCameraFaceEnabled,
-                v, silentHideAllFacePayDialog,
-                wechatFacePayEnabled, wechatPwdEnvelope);
+    public FacePayConfig withHideNativeIconPureFace(boolean v) {
+        return new FacePayConfig(enabled, renderMode, triggerMode, positionMode,
+                nativeCameraFaceEnabled, v,
+                silentHideFacePayDialog, timeoutMs, configVersion);
     }
 
-    public FacePayConfig withSilentHideAllFacePayDialog(boolean v) {
-        return new FacePayConfig(enabled, triggerMode, positionMode,
-                hideNativeIconPureFace, fadeAstraIslandOnWrap, timeoutMs,
-                preferAstraFlowNative, nativeCameraFaceEnabled,
-                silentHideSystemDialog, v,
-                wechatFacePayEnabled, wechatPwdEnvelope);
+    public FacePayConfig withSilentHideFacePayDialog(boolean v) {
+        return new FacePayConfig(enabled, renderMode, triggerMode, positionMode,
+                nativeCameraFaceEnabled, hideNativeIconPureFace,
+                v, timeoutMs, configVersion);
     }
 
-    public FacePayConfig withWechatFacePayEnabled(boolean v) {
-        return new FacePayConfig(enabled, triggerMode, positionMode,
-                hideNativeIconPureFace, fadeAstraIslandOnWrap, timeoutMs,
-                preferAstraFlowNative, nativeCameraFaceEnabled,
-                silentHideSystemDialog, silentHideAllFacePayDialog,
-                v, wechatPwdEnvelope);
+    public FacePayConfig withTimeoutMs(long v) {
+        return new FacePayConfig(enabled, renderMode, triggerMode, positionMode,
+                nativeCameraFaceEnabled, hideNativeIconPureFace,
+                silentHideFacePayDialog, v, configVersion);
     }
 
-    public FacePayConfig withWechatPwdEnvelope(String v) {
-        return new FacePayConfig(enabled, triggerMode, positionMode,
-                hideNativeIconPureFace, fadeAstraIslandOnWrap, timeoutMs,
-                preferAstraFlowNative, nativeCameraFaceEnabled,
-                silentHideSystemDialog, silentHideAllFacePayDialog,
-                wechatFacePayEnabled, v);
+    public FacePayConfig withConfigVersion(long v) {
+        return new FacePayConfig(enabled, renderMode, triggerMode, positionMode,
+                nativeCameraFaceEnabled, hideNativeIconPureFace,
+                silentHideFacePayDialog, timeoutMs, v);
     }
 
     private static long clampTimeout(long ms) {
@@ -245,18 +202,14 @@ public final class FacePayConfig {
 
     @Override
     public String toString() {
-        // 严禁在日志或 toString 中输出密文内容，仅输出布尔状态
         return "FacePayConfig{enabled=" + enabled
+                + ", render=" + renderMode.wireValue
                 + ", trigger=" + triggerMode.wireValue
                 + ", pos=" + positionMode.wireValue
-                + ", hidePureFace=" + hideNativeIconPureFace
-                + ", fadeAstra=" + fadeAstraIslandOnWrap
-                + ", preferAstra=" + preferAstraFlowNative
                 + ", camFace=" + nativeCameraFaceEnabled
-                + ", silentDlg=" + silentHideSystemDialog
-                + ", silentAll=" + silentHideAllFacePayDialog
-                + ", wxFacePay=" + wechatFacePayEnabled
-                + ", hasWxPwd=" + hasWeChatPassword()
-                + ", timeoutMs=" + timeoutMs + "}";
+                + ", hidePureFace=" + hideNativeIconPureFace
+                + ", silentDlg=" + silentHideFacePayDialog
+                + ", timeoutMs=" + timeoutMs
+                + ", ver=" + configVersion + "}";
     }
 }

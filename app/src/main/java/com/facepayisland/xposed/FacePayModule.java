@@ -8,6 +8,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.util.Log;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 
 import com.facepayisland.BuildConfig;
@@ -19,7 +20,6 @@ import com.facepayisland.core.SilentDialogPolicy;
 import com.facepayisland.ui.CompositeFaceRenderer;
 import com.facepayisland.ui.FaceRenderer;
 import com.facepayisland.ui.OverlayController;
-import com.facepayisland.wechat.WeChatFacePayEntry;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
@@ -32,19 +32,15 @@ import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface;
 
 /**
- * FacePayIsland libxposed API 102 模块入口（v0.3.0）。
+ * Siderealocean libxposed API 102 模块入口（v1.1.0，exceptionMode=protective）。
  *
- * 严格双进程分流纪律：
- * - com.android.systemui：
- *   1. 触发源 A（AuthController 6 方法 + AuthContainerView$BiometricCallback 回调）与
- *      触发源 B（CameraFaceMonitor 前摄+白名单双向交集），直驱星流原生 FACE_CARD 大卡片；
- *   2. 静默隐身系统底部原生弹窗（AuthContainerView.getLayoutParams 改 lp.alpha=0f / 去黑雾 / 1×1 透传）
- *      + 100% 封堵 UDFPS 屏下指纹光斑全部 3 处入口（onDialogAnimatedIn(false)、吞掉
- *      onStartDelayedFingerprintSensor & onStartFingerprintNow、永不调 onTryAgainPressed）
- *      + 失败/超时自动 AuthController.closeDialog(2, ...) 干净退回密码键盘；
- *   3. 纯指纹 [1] 弹窗永远 100% 原样放行！
- * - com.tencent.mm：
- *   仅分流至轻量 WeChatFacePayEntry（未启用或未录密码直接 0 Hook 返回，绝不加载 SystemUI/星流/Canvas 类）。
+ * 合规边界：
+ * - 作用域严格收敛为仅 com.android.systemui（不注入任何支付 App、不接触支付密码）；
+ * - 零星流内部逆向：仅通过本应用安全 IPC 调用星河岛官方公开 SDK 0.1.3，或使用基于系统
+ *   DisplayCutout 的独立自绘 60/120fps Face ID 动效层；
+ * - 全量 Hook 回调补全防御性异常捕获，确保任何 ROM 差异均不影响 SystemUI 稳定性；
+ * - 可选高级功能「静默隐藏免确认人脸支付弹窗」默认关闭，开启后具备三重防死锁闭环
+ *   （禁止隐身需确认/设备凭据弹窗 + 全错误码自动关窗退场 + 独立硬看门狗与失败解隐兜底）。
  */
 public final class FacePayModule extends XposedModule {
 
@@ -69,11 +65,13 @@ public final class FacePayModule extends XposedModule {
     private volatile SharedPreferences remotePrefs;
     private volatile FacePayConfig cachedConfig = FacePayConfig.defaults();
 
-    // v0.3.0 静默无弹窗纯人脸会话状态（仅在命中 SilentDialogPolicy 时非空）
+    // 可选高级功能「静默无弹窗纯人脸」会话状态（默认关闭，仅通过 SilentDialogPolicy 五重红线才非空）
     private long silentRequestId = -1L;
     private Object silentReceiver = null;
     private WeakReference<Object> silentAuthControllerRef = null;
     private Runnable pendingSilentFallbackRunnable = null;
+    private Runnable silentHardWatchdogRunnable = null;
+    private Runnable silentPostAuthWatchdogRunnable = null;
 
     public FacePayModule() {
         super();
@@ -81,62 +79,68 @@ public final class FacePayModule extends XposedModule {
 
     @Override
     public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
-        debugLog(Log.INFO, "module loaded api=" + getApiVersion());
+        try {
+            debugLog(Log.INFO, "module loaded api=" + getApiVersion());
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
     public void onPackageLoaded(XposedModuleInterface.PackageLoadedParam param) {
-        if (param == null) return;
-        String pkg = param.getPackageName();
+        try {
+            if (param == null) return;
+            String pkg = param.getPackageName();
+            if (!SYSTEMUI_PKG.equals(pkg)) {
+                return;
+            }
+            if (!systemUiInstalled.compareAndSet(false, true)) {
+                return;
+            }
 
-        // 进程严格隔离：微信进程仅初始化轻量 WeChatFacePayEntry，绝不加载 SystemUI 类
-        if (AuthConstants.WECHAT_PACKAGE_NAME.equals(pkg)) {
-            WeChatFacePayEntry.init(this, param.getDefaultClassLoader());
-            return;
-        }
+            ClassLoader cl = param.getDefaultClassLoader();
+            this.hostClassLoader = cl;
+            initRemoteConfig();
+            hookApplicationContext(cl);
+            hookAuthController(cl);
+            hookAuthContainerSilentLayout(cl);
+            hookBiometricCallback(cl);
+            hookSysuiReceiverProxy(cl);
 
-        if (!SYSTEMUI_PKG.equals(pkg)) {
-            return;
+            Context curApp = tryReflectCurrentApplication();
+            if (curApp != null) {
+                ensureRendererAndMonitors(curApp);
+            }
+            debugLog(Log.INFO, "hooks installed v" + BuildConfig.VERSION_NAME);
+        } catch (Throwable t) {
+            debugLog(Log.ERROR, "onPackageLoaded err: " + t.getMessage());
         }
-        if (!systemUiInstalled.compareAndSet(false, true)) {
-            return;
-        }
-
-        ClassLoader cl = param.getDefaultClassLoader();
-        this.hostClassLoader = cl;
-        initRemoteConfig();
-        hookApplicationContext(cl);
-        hookAuthController(cl);
-        hookAuthContainerSilentLayout(cl);
-        hookBiometricCallback(cl);
-        hookSysuiReceiverProxy(cl);
-
-        Context curApp = tryReflectCurrentApplication();
-        if (curApp != null) {
-            ensureRendererAndMonitors(curApp);
-        }
-        debugLog(Log.INFO, "hooks installed v" + BuildConfig.VERSION_NAME);
     }
 
     private void debugLog(int priority, String msg) {
         if (BuildConfig.DEBUG) {
-            log(priority, TAG, msg);
+            try {
+                log(priority, TAG, msg);
+            } catch (Throwable ignored) {
+            }
         }
     }
 
     @Override
     public boolean onHotReloading(XposedModuleInterface.HotReloadingParam param) {
-        CameraFaceMonitor cam = cameraFaceMonitor;
-        if (cam != null) {
-            cam.stop();
-        }
-        synchronized (stateLock) {
-            clearSilentSessionLocked();
-            stateMachine.forceReset();
-        }
-        FaceRenderer r = faceRenderer;
-        if (r != null) {
-            r.forceCleanup();
+        try {
+            CameraFaceMonitor cam = cameraFaceMonitor;
+            if (cam != null) {
+                cam.stop();
+            }
+            synchronized (stateLock) {
+                clearSilentSessionLocked();
+                stateMachine.forceReset();
+            }
+            FaceRenderer r = faceRenderer;
+            if (r != null) {
+                r.forceCleanup();
+            }
+        } catch (Throwable ignored) {
         }
         return true;
     }
@@ -179,9 +183,13 @@ public final class FacePayModule extends XposedModule {
             attach.setAccessible(true);
             hook(attach).intercept(chain -> {
                 Object ret = chain.proceed();
-                Object arg0 = chain.getArg(0);
-                if (arg0 instanceof Context) {
-                    ensureRendererAndMonitors((Context) arg0);
+                try {
+                    Object arg0 = chain.getArg(0);
+                    if (arg0 instanceof Context) {
+                        ensureRendererAndMonitors((Context) arg0);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "Application.attach hook err: " + t.getMessage());
                 }
                 return ret;
             });
@@ -191,108 +199,139 @@ public final class FacePayModule extends XposedModule {
     }
 
     private FaceRenderer ensureRendererAndMonitors(Context ctx) {
-        if (ctx != null && systemUiContext == null) {
-            systemUiContext = ctx.getApplicationContext() != null
-                    ? ctx.getApplicationContext() : ctx;
-        }
-        FaceRenderer existing = faceRenderer;
-        if (existing != null) return existing;
-
-        Context resolved = systemUiContext;
-        if (resolved == null) {
-            resolved = tryReflectCurrentApplication();
-            if (resolved != null) {
-                systemUiContext = resolved;
+        try {
+            if (ctx != null && systemUiContext == null) {
+                systemUiContext = ctx.getApplicationContext() != null
+                        ? ctx.getApplicationContext() : ctx;
             }
-        }
-        if (resolved == null) return null;
+            FaceRenderer existing = faceRenderer;
+            if (existing != null) return existing;
 
-        synchronized (this) {
-            if (faceRenderer == null) {
-                faceRenderer = new CompositeFaceRenderer(resolved, new OverlayController.SessionEventSink() {
-                    @Override
-                    public void onTimeoutFired(long requestId) {
-                        FacePayConfig cfg = readCurrentConfig();
-                        List<AuthStateMachine.Command> cmds;
-                        boolean needCloseSilent = false;
-                        synchronized (stateLock) {
-                            AuthStateMachine.State stBefore = stateMachine.getState();
-                            if (requestId == silentRequestId
-                                    && (stBefore == AuthStateMachine.State.DETECTING
-                                        || stBefore == AuthStateMachine.State.FAIL_RETRYABLE)) {
-                                needCloseSilent = true;
-                            }
-                            cmds = stateMachine.onTimeout(requestId);
-                        }
-                        if (needCloseSilent) {
-                            closeSilentDialogOnMain(requestId, "timeout");
-                        }
-                        dispatchIfReady(cmds, cfg);
-                    }
-
-                    @Override
-                    public void onSuccessAnimFinished(long requestId) {
-                        FacePayConfig cfg = readCurrentConfig();
-                        List<AuthStateMachine.Command> cmds;
-                        synchronized (stateLock) {
-                            cmds = stateMachine.onSuccessAnimationFinished(requestId);
-                        }
-                        dispatchIfReady(cmds, cfg);
-                    }
-
-                    @Override
-                    public void onDismissAnimFinished(long requestId) {
-                        FacePayConfig cfg = readCurrentConfig();
-                        List<AuthStateMachine.Command> cmds;
-                        synchronized (stateLock) {
-                            cmds = stateMachine.onDismissAnimationFinished(requestId);
-                        }
-                        dispatchIfReady(cmds, cfg);
-                    }
-                });
+            Context resolved = systemUiContext;
+            if (resolved == null) {
+                resolved = tryReflectCurrentApplication();
+                if (resolved != null) {
+                    systemUiContext = resolved;
+                }
             }
-            if (cameraFaceMonitor == null) {
-                cameraFaceMonitor = new CameraFaceMonitor(resolved, hostClassLoader,
-                        new CameraFaceMonitor.Host() {
-                            @Override
-                            public FacePayConfig getCurrentConfig() {
-                                return readCurrentConfig();
-                            }
+            if (resolved == null) return null;
 
-                            @Override
-                            public boolean isSourceAIdle() {
+            synchronized (this) {
+                if (faceRenderer == null) {
+                    faceRenderer = new CompositeFaceRenderer(resolved, new OverlayController.SessionEventSink() {
+                        @Override
+                        public void onTimeoutFired(long requestId) {
+                            try {
+                                FacePayConfig cfg = readCurrentConfig();
+                                List<AuthStateMachine.Command> cmds;
+                                boolean needCloseSilent;
                                 synchronized (stateLock) {
-                                    return stateMachine.getState() == AuthStateMachine.State.IDLE;
+                                    // 不再限制状态机具体状态：只要仍是当前静默会话，超时一律强制关窗防死锁
+                                    needCloseSilent = (requestId >= 0L && requestId == silentRequestId);
+                                    cmds = stateMachine.onTimeout(requestId);
                                 }
+                                if (needCloseSilent) {
+                                    closeSilentDialogOnMain(requestId, "timeout");
+                                }
+                                dispatchIfReady(cmds, cfg);
+                            } catch (Throwable t) {
+                                Log.w(TAG, "onTimeoutFired err: " + t.getMessage());
                             }
+                        }
 
-                            @Override
-                            public void onCameraFaceStart(long sessionId, FacePayConfig config) {
-                                FaceRenderer r = faceRenderer;
-                                if (r != null) {
-                                    r.startNativeCameraScan(sessionId, config);
+                        @Override
+                        public void onSuccessAnimFinished(long requestId) {
+                            try {
+                                FacePayConfig cfg = readCurrentConfig();
+                                List<AuthStateMachine.Command> cmds;
+                                synchronized (stateLock) {
+                                    cmds = stateMachine.onSuccessAnimationFinished(requestId);
                                 }
+                                dispatchIfReady(cmds, cfg);
+                            } catch (Throwable t) {
+                                Log.w(TAG, "onSuccessAnimFinished err: " + t.getMessage());
                             }
+                        }
 
-                            @Override
-                            public void onCameraFaceStop(long sessionId, FacePayConfig config) {
-                                FaceRenderer r = faceRenderer;
-                                if (r != null) {
-                                    r.stopNativeCameraScan(sessionId, config);
+                        @Override
+                        public void onDismissAnimFinished(long requestId) {
+                            try {
+                                FacePayConfig cfg = readCurrentConfig();
+                                List<AuthStateMachine.Command> cmds;
+                                synchronized (stateLock) {
+                                    cmds = stateMachine.onDismissAnimationFinished(requestId);
                                 }
+                                dispatchIfReady(cmds, cfg);
+                            } catch (Throwable t) {
+                                Log.w(TAG, "onDismissAnimFinished err: " + t.getMessage());
                             }
+                        }
+                    });
+                }
+                if (cameraFaceMonitor == null) {
+                    cameraFaceMonitor = new CameraFaceMonitor(resolved, hostClassLoader,
+                            new CameraFaceMonitor.Host() {
+                                @Override
+                                public FacePayConfig getCurrentConfig() {
+                                    return readCurrentConfig();
+                                }
 
-                            @Override
-                            public void onKeyguardOrScreenOff() {
-                                FaceRenderer r = faceRenderer;
-                                if (r != null) {
-                                    r.onKeyguardOrScreenOff();
+                                @Override
+                                public boolean isSourceAIdle() {
+                                    synchronized (stateLock) {
+                                        return stateMachine.getState() == AuthStateMachine.State.IDLE;
+                                    }
                                 }
-                            }
-                        });
-                cameraFaceMonitor.start();
+
+                                @Override
+                                public void onCameraFaceStart(long sessionId, FacePayConfig config) {
+                                    try {
+                                        FaceRenderer r = faceRenderer;
+                                        if (r != null) {
+                                            r.startNativeCameraScan(sessionId, config);
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+
+                                @Override
+                                public void onCameraFaceStop(long sessionId, FacePayConfig config) {
+                                    try {
+                                        FaceRenderer r = faceRenderer;
+                                        if (r != null) {
+                                            r.stopNativeCameraScan(sessionId, config);
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+
+                                @Override
+                                public void onKeyguardOrScreenOff() {
+                                    try {
+                                        long activeSilentToClose = -1L;
+                                        synchronized (stateLock) {
+                                            if (silentRequestId >= 0L) {
+                                                activeSilentToClose = silentRequestId;
+                                            }
+                                        }
+                                        if (activeSilentToClose >= 0L) {
+                                            closeSilentDialogOnMain(activeSilentToClose, "screen_off");
+                                        }
+                                        FaceRenderer r = faceRenderer;
+                                        if (r != null) {
+                                            r.onKeyguardOrScreenOff();
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            });
+                    cameraFaceMonitor.start();
+                }
+                return faceRenderer;
             }
-            return faceRenderer;
+        } catch (Throwable t) {
+            Log.w(TAG, "ensureRendererAndMonitors err: " + t.getMessage());
+            return null;
         }
     }
 
@@ -359,37 +398,57 @@ public final class FacePayModule extends XposedModule {
     private void hookShowAuthenticationDialog(Method method) {
         method.setAccessible(true);
         hook(method).intercept(chain -> {
-            Object authController = chain.getThisObject();
-            Object promptObj = chain.getArg(0);
-            Object receiverObj = chain.getArg(1);
-            int[] sensorIds = (chain.getArg(2) instanceof int[]) ? (int[]) chain.getArg(2) : null;
-            boolean credentialAllowed = (chain.getArg(3) instanceof Boolean) && (Boolean) chain.getArg(3);
-            boolean requireConfirmation = (chain.getArg(4) instanceof Boolean) && (Boolean) chain.getArg(4);
-            String opPkg = (chain.getArg(7) instanceof String) ? (String) chain.getArg(7) : null;
-            long requestId = (chain.getArg(8) instanceof Long) ? (Long) chain.getArg(8) : -1L;
+            Object authController = null;
+            int[] sensorIds = null;
+            String opPkg = null;
+            long requestId = -1L;
+            String title = null;
+            String subtitle = null;
+            String desc = null;
+            int[] faceSensorIds = null;
+            FacePayConfig cfg = FacePayConfig.defaults();
+            boolean silentMode = false;
 
-            String title = extractPromptText(promptObj, "getTitle");
-            String subtitle = extractPromptText(promptObj, "getSubtitle");
-            String desc = extractPromptText(promptObj, "getDescription");
-            int[] faceSensorIds = extractFaceSensorIds(authController);
-            FacePayConfig cfg = readCurrentConfig();
+            // 前置判定全量隔离异常：任何参数异常都安全降级为不静默，绝不影响宿主 proceed()
+            try {
+                authController = chain.getThisObject();
+                Object promptObj = chain.getArg(0);
+                Object receiverObj = chain.getArg(1);
+                sensorIds = (chain.getArg(2) instanceof int[]) ? (int[]) chain.getArg(2) : null;
+                boolean credentialAllowed = (chain.getArg(3) instanceof Boolean) && (Boolean) chain.getArg(3);
+                boolean requireConfirmation = (chain.getArg(4) instanceof Boolean) && (Boolean) chain.getArg(4);
+                opPkg = (chain.getArg(7) instanceof String) ? (String) chain.getArg(7) : null;
+                requestId = (chain.getArg(8) instanceof Long) ? (Long) chain.getArg(8) : -1L;
 
-            // 关键时序：必须在 chain.proceed() 之前判定静默模式！
-            // 因为 AuthContainerView.getLayoutParams() 会在 proceed() 内部同步调用！
-            boolean silentMode = SilentDialogPolicy.shouldSilenceDialog(
-                    sensorIds, faceSensorIds, credentialAllowed, requireConfirmation,
-                    opPkg, title, subtitle, desc, cfg);
+                title = extractPromptText(promptObj, "getTitle");
+                subtitle = extractPromptText(promptObj, "getSubtitle");
+                desc = extractPromptText(promptObj, "getDescription");
+                faceSensorIds = extractFaceSensorIds(authController);
+                cfg = readCurrentConfig();
 
-            synchronized (stateLock) {
-                if (silentMode) {
-                    cancelSilentFallbackLocked();
-                    silentRequestId = requestId;
-                    silentReceiver = receiverObj;
-                    silentAuthControllerRef = new WeakReference<>(authController);
-                } else {
-                    // 同一时刻仅一个前台生物识别弹窗：非静默弹窗必须无条件清零旧静默态，防残留误拦普通指纹
+                silentMode = SilentDialogPolicy.shouldSilenceDialog(
+                        sensorIds, faceSensorIds, credentialAllowed, requireConfirmation,
+                        opPkg, title, subtitle, desc, cfg);
+
+                synchronized (stateLock) {
+                    if (silentMode) {
+                        cancelSilentTimersLocked();
+                        silentRequestId = requestId;
+                        silentReceiver = receiverObj;
+                        silentAuthControllerRef = new WeakReference<>(authController);
+                        // 防线 3：无论状态机后续如何流转，独立硬看门狗到点必解锁
+                        scheduleSilentHardWatchdogLocked(
+                                requestId, SilentDialogPolicy.hardWatchdogTimeoutMs(cfg));
+                    } else {
+                        clearSilentSessionLocked();
+                    }
+                }
+            } catch (Throwable t) {
+                silentMode = false;
+                synchronized (stateLock) {
                     clearSilentSessionLocked();
                 }
+                Log.w(TAG, "showAuthenticationDialog pre-hook err: " + t.getMessage());
             }
 
             Object ret;
@@ -409,15 +468,8 @@ public final class FacePayModule extends XposedModule {
             try {
                 ensureContextFromAuthController(authController);
 
-                // 静默模式下将扫描超时上限收敛至 6000ms，防隐形弹窗久等卡死
                 FacePayConfig effectiveCfg = silentMode
-                        ? new FacePayConfig(
-                                cfg.enabled, cfg.triggerMode, cfg.positionMode,
-                                cfg.hideNativeIconPureFace, cfg.fadeAstraIslandOnWrap,
-                                SilentDialogPolicy.effectiveScanTimeoutMs(true, cfg),
-                                cfg.preferAstraFlowNative, cfg.nativeCameraFaceEnabled,
-                                cfg.silentHideSystemDialog, cfg.silentHideAllFacePayDialog,
-                                cfg.wechatFacePayEnabled, "")
+                        ? cfg.withTimeoutMs(SilentDialogPolicy.effectiveScanTimeoutMs(true, cfg))
                         : cfg;
 
                 List<AuthStateMachine.Command> cmds;
@@ -438,22 +490,26 @@ public final class FacePayModule extends XposedModule {
                     }
                     dispatchIfReady(cmds, effectiveCfg);
 
-                    // 静默模式已整窗 lp.alpha=0f；非静默下仅纯人脸 [4] 且开开关才隐 biometric_icon
                     if (!silentMode && pureFaceTriggered && cfg.hideNativeIconPureFace) {
                         scheduleHidePureFaceIcon(authController, requestId);
                     }
+                } else if (silentMode) {
+                    // 若状态机未启动（异常边缘场景），立刻撤销静默并关闭防悬空
+                    closeSilentDialogOnMain(requestId, "not_started");
                 }
             } catch (Throwable t) {
-                Log.w(TAG, "showAuthenticationDialog hook err: " + t.getMessage());
+                Log.w(TAG, "showAuthenticationDialog post-hook err: " + t.getMessage());
+                if (silentMode) {
+                    closeSilentDialogOnMain(requestId, "hook_error");
+                }
             }
             return ret;
         });
     }
 
     /**
-     * 彻底隐身系统原生底部弹窗（#58 / #61 实证精确签名）：
-     * AuthContainerView.getLayoutParams(IBinder, CharSequence, boolean) -> WindowManager.LayoutParams
-     * 仅在 getRequestId() == silentRequestId 时修改 lp，纯指纹 [1] 弹窗永远 100% 不受影响。
+     * 可选高级功能（默认关闭）：仅在命中 SilentDialogPolicy 五重红线时隐身系统底部原生弹窗，
+     * 纯指纹 [1] / 需确认 / 允许设备凭据弹窗 100% 原样放行。
      */
     private void hookAuthContainerSilentLayout(ClassLoader cl) {
         try {
@@ -477,23 +533,27 @@ public final class FacePayModule extends XposedModule {
             target.setAccessible(true);
             hook(target).intercept(chain -> {
                 Object ret = chain.proceed();
-                if (ret instanceof WindowManager.LayoutParams) {
-                    long dialogReqId = extractDialogRequestId(chain.getThisObject());
-                    boolean isSilent;
-                    synchronized (stateLock) {
-                        isSilent = (silentRequestId >= 0L && dialogReqId == silentRequestId);
+                try {
+                    if (ret instanceof WindowManager.LayoutParams) {
+                        long dialogReqId = extractDialogRequestId(chain.getThisObject());
+                        boolean isSilent;
+                        synchronized (stateLock) {
+                            isSilent = (silentRequestId >= 0L && dialogReqId == silentRequestId);
+                        }
+                        if (isSilent) {
+                            WindowManager.LayoutParams lp = (WindowManager.LayoutParams) ret;
+                            lp.flags &= ~WindowManager.LayoutParams.FLAG_DIM_BEHIND;
+                            lp.dimAmount = 0f;
+                            lp.alpha = 0f;
+                            lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                    | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+                            lp.width = 1;
+                            lp.height = 1;
+                            Log.d(TAG, "AuthContainerView silenced via LayoutParams req=" + dialogReqId);
+                        }
                     }
-                    if (isSilent) {
-                        WindowManager.LayoutParams lp = (WindowManager.LayoutParams) ret;
-                        lp.flags &= ~WindowManager.LayoutParams.FLAG_DIM_BEHIND;
-                        lp.dimAmount = 0f;
-                        lp.alpha = 0f;
-                        lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                                | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-                        lp.width = 1;
-                        lp.height = 1;
-                        Log.d(TAG, "AuthContainerView silenced via LayoutParams req=" + dialogReqId);
-                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "getLayoutParams hook err: " + t.getMessage());
                 }
                 return ret;
             });
@@ -503,11 +563,7 @@ public final class FacePayModule extends XposedModule {
         }
     }
 
-    /**
-     * 封堵 UDFPS 屏下指纹光斑入口 1 & 入口 2 兜底（#61 实证精确签名）：
-     * - IBiometricSysuiReceiver$Stub$Proxy.onDialogAnimatedIn(boolean) -> 1 参强制置 false；
-     * - IBiometricSysuiReceiver$Stub$Proxy.onStartFingerprintNow() -> 0 参静默模式直接吞掉。
-     */
+    /** 静默模式（默认关）下阻断 UDFPS 屏下指纹光斑，全路径异常兜底回退原方法。 */
     private void hookSysuiReceiverProxy(ClassLoader cl) {
         try {
             Class<?> proxyCls = cl.loadClass(SYSUI_RECEIVER_PROXY_CLS);
@@ -519,9 +575,12 @@ public final class FacePayModule extends XposedModule {
                 if ("onDialogAnimatedIn".equals(name) && p.length == 1 && p[0] == boolean.class) {
                     m.setAccessible(true);
                     hook(m).intercept(chain -> {
-                        boolean isSilent;
-                        synchronized (stateLock) {
-                            isSilent = (silentReceiver != null && chain.getThisObject() == silentReceiver);
+                        boolean isSilent = false;
+                        try {
+                            synchronized (stateLock) {
+                                isSilent = (silentReceiver != null && chain.getThisObject() == silentReceiver);
+                            }
+                        } catch (Throwable ignored) {
                         }
                         if (isSilent) {
                             Log.d(TAG, "UDFPS guard #1: force onDialogAnimatedIn(false)");
@@ -533,9 +592,12 @@ public final class FacePayModule extends XposedModule {
                 } else if ("onStartFingerprintNow".equals(name) && p.length == 0) {
                     m.setAccessible(true);
                     hook(m).intercept(chain -> {
-                        boolean isSilent;
-                        synchronized (stateLock) {
-                            isSilent = (silentReceiver != null && chain.getThisObject() == silentReceiver);
+                        boolean isSilent = false;
+                        try {
+                            synchronized (stateLock) {
+                                isSilent = (silentReceiver != null && chain.getThisObject() == silentReceiver);
+                            }
+                        } catch (Throwable ignored) {
                         }
                         if (isSilent) {
                             Log.d(TAG, "UDFPS guard #2b: blocked onStartFingerprintNow()");
@@ -581,9 +643,11 @@ public final class FacePayModule extends XposedModule {
                 FacePayConfig cfg = readCurrentConfig();
                 List<AuthStateMachine.Command> cmds;
                 synchronized (stateLock) {
-                    if (modality == AuthConstants.MODALITY_FACE
-                            && stateMachine.getActiveRequestId() == silentRequestId) {
+                    long activeId = stateMachine.getActiveRequestId();
+                    if (activeId >= 0L && activeId == silentRequestId) {
                         cancelSilentFallbackLocked();
+                        // 防线 3b：认证通过后若特定 ROM 仍未自动关闭隐身弹窗，2s 后强制兜底解锁
+                        scheduleSilentPostAuthWatchdogLocked(activeId);
                     }
                     cmds = stateMachine.onBiometricAuthenticated(modality);
                 }
@@ -605,19 +669,27 @@ public final class FacePayModule extends XposedModule {
                 int vendor = (chain.getArg(2) instanceof Integer) ? (Integer) chain.getArg(2) : 0;
                 FacePayConfig cfg = readCurrentConfig();
                 List<AuthStateMachine.Command> cmds;
-                long fallbackReqId = -1L;
+                SilentDialogPolicy.ErrorFallbackAction fallbackAction;
+                long targetSilentId = -1L;
                 synchronized (stateLock) {
                     long activeId = stateMachine.getActiveRequestId();
-                    boolean isSilent = (activeId >= 0L && activeId == silentRequestId);
+                    long effectiveSilentId = (activeId >= 0L && activeId == silentRequestId)
+                            ? activeId : silentRequestId;
+                    boolean isSilent = (effectiveSilentId >= 0L);
                     cmds = stateMachine.onBiometricError(modality, error, vendor);
-                    if (SilentDialogPolicy.shouldAutoFallbackToPassword(isSilent, modality, error)) {
-                        fallbackReqId = activeId;
-                        scheduleSilentFallbackLocked(activeId);
+                    fallbackAction = SilentDialogPolicy.evaluateErrorFallback(isSilent, modality, error);
+                    if (fallbackAction == SilentDialogPolicy.ErrorFallbackAction.DELAYED_CLOSE_AFTER_SHAKE) {
+                        targetSilentId = effectiveSilentId;
+                        scheduleSilentFallbackLocked(effectiveSilentId, "error_" + error);
+                    } else if (fallbackAction == SilentDialogPolicy.ErrorFallbackAction.IMMEDIATE_CLOSE) {
+                        targetSilentId = effectiveSilentId;
                     }
                 }
-                if (fallbackReqId >= 0L) {
-                    Log.d(TAG, "Silent face error=" + error
-                            + ", scheduled closeDialog(2) fallback in 550ms req=" + fallbackReqId);
+                if (fallbackAction == SilentDialogPolicy.ErrorFallbackAction.IMMEDIATE_CLOSE
+                        && targetSilentId >= 0L) {
+                    Log.d(TAG, "Silent immediate close on error=" + error
+                            + " modality=" + modality + " req=" + targetSilentId);
+                    closeSilentDialogOnMain(targetSilentId, "error_" + error);
                 }
                 dispatchIfReady(cmds, cfg);
             } catch (Throwable t) {
@@ -672,12 +744,6 @@ public final class FacePayModule extends XposedModule {
         });
     }
 
-    /**
-     * Hook AuthContainerView$BiometricCallback（#15 & #61 实证）：
-     * - onButtonTryAgain() / onResumeAuthentication(): 重试恢复
-     * - onUseDeviceCredential(): 切系统锁屏 PIN 时收起
-     * - onStartDelayedFingerprintSensor(): 静默模式下直接吞掉（封堵 UDFPS 入口 2！）
-     */
     private void hookBiometricCallback(ClassLoader cl) {
         try {
             Class<?> cbCls = cl.loadClass(BIOMETRIC_CALLBACK_CLS);
@@ -689,12 +755,15 @@ public final class FacePayModule extends XposedModule {
                 if ("onStartDelayedFingerprintSensor".equals(name)) {
                     m.setAccessible(true);
                     hook(m).intercept(chain -> {
-                        long reqId = extractCallbackRequestId(chain.getThisObject());
-                        boolean isSilent;
-                        synchronized (stateLock) {
-                            isSilent = (silentRequestId >= 0L
-                                    && reqId >= 0L
-                                    && reqId == silentRequestId);
+                        boolean isSilent = false;
+                        try {
+                            long reqId = extractCallbackRequestId(chain.getThisObject());
+                            synchronized (stateLock) {
+                                isSilent = (silentRequestId >= 0L
+                                        && reqId >= 0L
+                                        && reqId == silentRequestId);
+                            }
+                        } catch (Throwable ignored) {
                         }
                         if (isSilent) {
                             Log.d(TAG, "UDFPS guard #2a: blocked onStartDelayedFingerprintSensor()");
@@ -747,13 +816,53 @@ public final class FacePayModule extends XposedModule {
         }
     }
 
-    // ───────────────────── 静默模式自动退回键盘闭环 ─────────────────────
+    // ───────────────────── 静默模式防死锁自动退场闭环 ─────────────────────
 
-    private void scheduleSilentFallbackLocked(final long targetRequestId) {
+    private void scheduleSilentFallbackLocked(final long targetRequestId, final String reason) {
         cancelSilentFallbackLocked();
-        pendingSilentFallbackRunnable = () -> closeSilentDialogOnMain(targetRequestId, "cancel");
+        pendingSilentFallbackRunnable = () -> closeSilentDialogOnMain(targetRequestId, reason);
         mainHandler.postDelayed(pendingSilentFallbackRunnable,
                 AuthConstants.SILENT_FAIL_FALLBACK_DELAY_MS);
+    }
+
+    private void scheduleSilentHardWatchdogLocked(final long targetRequestId, long delayMs) {
+        if (silentHardWatchdogRunnable != null) {
+            mainHandler.removeCallbacks(silentHardWatchdogRunnable);
+            silentHardWatchdogRunnable = null;
+        }
+        silentHardWatchdogRunnable = () -> closeSilentDialogOnMain(targetRequestId, "watchdog");
+        mainHandler.postDelayed(silentHardWatchdogRunnable, Math.max(2500L, delayMs));
+    }
+
+    private void scheduleSilentPostAuthWatchdogLocked(final long targetRequestId) {
+        if (silentPostAuthWatchdogRunnable != null) {
+            mainHandler.removeCallbacks(silentPostAuthWatchdogRunnable);
+            silentPostAuthWatchdogRunnable = null;
+        }
+        silentPostAuthWatchdogRunnable = () -> {
+            // 若认证通过 2s 后弹窗仍未关闭（极端 ROM 忽略免确认），先尝试显形恢复再关闭防死锁
+            Object authCtrl;
+            synchronized (stateLock) {
+                if (targetRequestId != silentRequestId) return;
+                authCtrl = silentAuthControllerRef != null ? silentAuthControllerRef.get() : null;
+            }
+            if (authCtrl != null) {
+                try {
+                    Object curDialog = readField(authCtrl, "mCurrentDialog");
+                    long curReqId = extractDialogRequestId(curDialog);
+                    if (curDialog instanceof View && (curReqId < 0L || curReqId == targetRequestId)) {
+                        restoreSilentDialogVisibility((View) curDialog);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            synchronized (stateLock) {
+                if (targetRequestId == silentRequestId) {
+                    clearSilentSessionLocked();
+                }
+            }
+        };
+        mainHandler.postDelayed(silentPostAuthWatchdogRunnable, AuthConstants.SILENT_POST_AUTH_WATCHDOG_MS);
     }
 
     private void cancelSilentFallbackLocked() {
@@ -763,16 +872,28 @@ public final class FacePayModule extends XposedModule {
         }
     }
 
-    private void clearSilentSessionLocked() {
+    private void cancelSilentTimersLocked() {
         cancelSilentFallbackLocked();
+        if (silentHardWatchdogRunnable != null) {
+            mainHandler.removeCallbacks(silentHardWatchdogRunnable);
+            silentHardWatchdogRunnable = null;
+        }
+        if (silentPostAuthWatchdogRunnable != null) {
+            mainHandler.removeCallbacks(silentPostAuthWatchdogRunnable);
+            silentPostAuthWatchdogRunnable = null;
+        }
+    }
+
+    private void clearSilentSessionLocked() {
+        cancelSilentTimersLocked();
         silentRequestId = -1L;
         silentReceiver = null;
         silentAuthControllerRef = null;
     }
 
     /**
-     * 主线程安全调用 AuthController.closeDialog(2, reason)（#61 实证：即使 mContainerState==1 也立即退场），
-     * 彻底释放前摄并触发客户端 NegativeButton 恢复微信密码键盘手输。
+     * 主线程安全关闭静默弹窗：优先反射调 AuthController.closeDialog(2, reason)，
+     * 若反射失败或不可用，则立即恢复弹窗可见与可触摸状态，100% 杜绝死锁。
      */
     private void closeSilentDialogOnMain(final long targetRequestId, final String reason) {
         Runnable task = () -> {
@@ -783,8 +904,10 @@ public final class FacePayModule extends XposedModule {
                 clearSilentSessionLocked();
             }
             if (authCtrl == null) return;
+            Object curDialog = null;
+            boolean closed = false;
             try {
-                Object curDialog = readField(authCtrl, "mCurrentDialog");
+                curDialog = readField(authCtrl, "mCurrentDialog");
                 long curReqId = extractDialogRequestId(curDialog);
                 if (curDialog != null && curReqId >= 0L && curReqId != targetRequestId) {
                     return;
@@ -792,18 +915,25 @@ public final class FacePayModule extends XposedModule {
                 Method closeM = authCtrl.getClass().getDeclaredMethod("closeDialog", int.class, String.class);
                 closeM.setAccessible(true);
                 closeM.invoke(authCtrl, AuthConstants.DISMISSED_REASON_NEGATIVE, reason);
+                closed = true;
                 Log.d(TAG, "AuthController.closeDialog(2, " + reason + ") invoked req=" + targetRequestId);
+            } catch (Throwable t) {
+                Log.w(TAG, "closeDialog fallback err: " + t.getMessage());
+            }
 
-                // closeDialog 直接发 mReceiver.onDialogDismissed(2) 可能不经 AuthController.onDismissed，
-                // 主动推进状态机退场（幂等安全，避免 stateMachine 停留在 FAIL_RETRYABLE 直到超时）
+            // 最终防死锁底线：若 closeDialog 反射失败，立刻将隐身弹窗显形还给用户
+            if (!closed && curDialog instanceof View) {
+                restoreSilentDialogVisibility((View) curDialog);
+            }
+
+            try {
                 FacePayConfig cfg = readCurrentConfig();
                 List<AuthStateMachine.Command> cmds;
                 synchronized (stateLock) {
                     cmds = stateMachine.onDismissed(targetRequestId, AuthConstants.DISMISSED_REASON_NEGATIVE);
                 }
                 dispatchIfReady(cmds, cfg);
-            } catch (Throwable t) {
-                Log.w(TAG, "closeDialog fallback err: " + t.getMessage());
+            } catch (Throwable ignored) {
             }
         };
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -813,11 +943,38 @@ public final class FacePayModule extends XposedModule {
         }
     }
 
+    /** 将被隐身的 AuthContainerView 恢复可见与可点击，作为 closeDialog 失败的最终防死锁兜底。 */
+    private void restoreSilentDialogVisibility(View dialogView) {
+        try {
+            if (dialogView == null || !dialogView.isAttachedToWindow()) return;
+            ViewGroup.LayoutParams rawLp = dialogView.getLayoutParams();
+            if (!(rawLp instanceof WindowManager.LayoutParams)) return;
+            WindowManager.LayoutParams lp = (WindowManager.LayoutParams) rawLp;
+            lp.alpha = 1f;
+            lp.flags &= ~(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                    | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+            lp.width = WindowManager.LayoutParams.MATCH_PARENT;
+            lp.height = WindowManager.LayoutParams.MATCH_PARENT;
+            Context ctx = dialogView.getContext();
+            WindowManager wm = ctx != null
+                    ? (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE)
+                    : null;
+            if (wm != null) {
+                wm.updateViewLayout(dialogView, lp);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void dispatchIfReady(List<AuthStateMachine.Command> cmds, FacePayConfig cfg) {
         if (cmds == null || cmds.isEmpty()) return;
-        FaceRenderer r = ensureRendererAndMonitors(systemUiContext);
-        if (r != null) {
-            r.dispatch(cmds, cfg);
+        try {
+            FaceRenderer r = ensureRendererAndMonitors(systemUiContext);
+            if (r != null) {
+                r.dispatch(cmds, cfg);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "dispatchIfReady err: " + t.getMessage());
         }
     }
 
@@ -852,17 +1009,27 @@ public final class FacePayModule extends XposedModule {
     }
 
     private void scheduleHidePureFaceIcon(Object authController, final long requestId) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            if (tryHidePureFaceIconIfStillValid(authController, requestId)) {
-                return;
+        try {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                if (tryHidePureFaceIconIfStillValid(authController, requestId)) {
+                    return;
+                }
             }
+            mainHandler.post(() -> {
+                try {
+                    if (!tryHidePureFaceIconIfStillValid(authController, requestId)) {
+                        mainHandler.postDelayed(() -> {
+                            try {
+                                tryHidePureFaceIconIfStillValid(authController, requestId);
+                            } catch (Throwable ignored) {
+                            }
+                        }, 80L);
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
         }
-        mainHandler.post(() -> {
-            if (!tryHidePureFaceIconIfStillValid(authController, requestId)) {
-                mainHandler.postDelayed(
-                        () -> tryHidePureFaceIconIfStillValid(authController, requestId), 80L);
-            }
-        });
     }
 
     private boolean tryHidePureFaceIconIfStillValid(Object authController, long requestId) {
@@ -871,7 +1038,7 @@ public final class FacePayModule extends XposedModule {
             if (stateMachine.getActiveRequestId() != requestId
                     || !stateMachine.isPureFaceSession()
                     || (st != AuthStateMachine.State.DETECTING
-                        && st != AuthStateMachine.State.FAIL_RETRYABLE)) {
+                    && st != AuthStateMachine.State.FAIL_RETRYABLE)) {
                 return true;
             }
         }
@@ -912,7 +1079,6 @@ public final class FacePayModule extends XposedModule {
             }
         } catch (Throwable ignored) {
         }
-        // 二级兜底：AuthContainerView.mConfig.mRequestId（#61 实证均为 public 字段）
         try {
             Object cfgObj = readField(dialogObj, "mConfig");
             if (cfgObj != null) {
@@ -956,6 +1122,7 @@ public final class FacePayModule extends XposedModule {
     }
 
     private static Object readField(Object obj, String fieldName) {
+        if (obj == null) return null;
         Class<?> c = obj.getClass();
         int guard = 0;
         while (c != null && guard++ < 6) {

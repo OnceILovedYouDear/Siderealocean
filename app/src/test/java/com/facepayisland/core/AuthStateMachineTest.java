@@ -39,7 +39,7 @@ public class AuthStateMachineTest {
         // 1. 纯人脸 [4] 触发微信支付
         List<AuthStateMachine.Command> c1 = sm.onShowDialog(
                 1001L, new int[]{4}, new int[]{4},
-                "com.tencent.mm", "BioPay 身份验证", null, null, cfg);
+                "com.tencent.mm", "支付验证", null, null, cfg);
         assertEquals(AuthStateMachine.State.DETECTING, sm.getState());
         assertTrue(sm.isPureFaceSession());
         assertTrue(hasCmd(c1, AuthStateMachine.CommandType.SHOW_DETECTING));
@@ -98,7 +98,7 @@ public class AuthStateMachineTest {
         AuthStateMachine sm = new AuthStateMachine();
         List<AuthStateMachine.Command> show = sm.onShowDialog(
                 3003L, new int[]{1, 4}, new int[]{4},
-                "com.tencent.mm", "BioPay 身份验证", null, null, FacePayConfig.defaults());
+                "com.tencent.mm", "支付验证", null, null, FacePayConfig.defaults());
         assertEquals(AuthStateMachine.State.DETECTING, sm.getState());
         assertFalse(findCmd(show, AuthStateMachine.CommandType.SHOW_DETECTING).pureFaceSession);
 
@@ -129,7 +129,7 @@ public class AuthStateMachineTest {
         for (int code : retryableCodes) {
             AuthStateMachine sm = new AuthStateMachine();
             sm.onShowDialog(4000L + code, new int[]{1, 4}, new int[]{4},
-                    "com.tencent.mm", "BioPay", null, null, FacePayConfig.defaults());
+                    "com.tencent.mm", "支付验证", null, null, FacePayConfig.defaults());
 
             // 非人脸错误忽略
             assertTrue(sm.onBiometricError(AuthConstants.MODALITY_FINGERPRINT, code, 0).isEmpty());
@@ -211,7 +211,7 @@ public class AuthStateMachineTest {
     public void useDeviceCredentialDismissesImmediately() {
         AuthStateMachine sm = new AuthStateMachine();
         sm.onShowDialog(7500L, new int[]{1, 4}, new int[]{4},
-                "com.tencent.mm", "BioPay", null, null, FacePayConfig.defaults());
+                "com.tencent.mm", "支付验证", null, null, FacePayConfig.defaults());
         List<AuthStateMachine.Command> cmds = sm.onUseDeviceCredential(7500L);
         assertEquals(AuthStateMachine.State.DISMISSING, sm.getState());
         assertTrue(hasCmd(cmds, AuthStateMachine.CommandType.DISMISS_IMMEDIATE));
@@ -285,7 +285,7 @@ public class AuthStateMachineTest {
         // 2. 共存指纹静默收起 / 硬错误 / 切凭据 / onDismissed / onHideDialog 均必须附带 600ms 退场安全超时
         AuthStateMachine smFp = new AuthStateMachine();
         smFp.onShowDialog(8002L, new int[]{1, 4}, new int[]{4},
-                "com.tencent.mm", "BioPay", null, null, FacePayConfig.defaults());
+                "com.tencent.mm", "支付验证", null, null, FacePayConfig.defaults());
         List<AuthStateMachine.Command> fpCmds =
                 smFp.onBiometricAuthenticated(AuthConstants.MODALITY_FINGERPRINT);
         assertTrue(hasCmd(fpCmds, AuthStateMachine.CommandType.DISMISS_SILENT));
@@ -306,7 +306,7 @@ public class AuthStateMachineTest {
 
         AuthStateMachine smCred = new AuthStateMachine();
         smCred.onShowDialog(8004L, new int[]{1, 4}, new int[]{4},
-                "com.tencent.mm", "BioPay", null, null, FacePayConfig.defaults());
+                "com.tencent.mm", "支付验证", null, null, FacePayConfig.defaults());
         List<AuthStateMachine.Command> credCmds = smCred.onUseDeviceCredential(8004L);
         AuthStateMachine.Command credSafe = findCmd(credCmds, AuthStateMachine.CommandType.SCHEDULE_TIMEOUT);
         assertTrue(credSafe != null && credSafe.delayMs == AuthConstants.DISMISS_SAFETY_TIMEOUT_MS);

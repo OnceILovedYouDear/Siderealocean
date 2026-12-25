@@ -24,12 +24,11 @@ public class PolicyFilterTest {
                 "com.custom.lockscreen.service"
         };
         for (String pkg : excluded) {
-            // 即使标题带“支付”关键词，锁屏/SystemUI 也必须永远拒绝
             assertFalse("PAYMENT_FIRST must reject " + pkg,
-                    PolicyFilter.evaluate(pkg, "支付验证", "BioPay", "交易",
+                    PolicyFilter.evaluate(pkg, "支付验证", "付款", "交易",
                             FacePayConfig.TriggerMode.PAYMENT_FIRST).allowed);
             assertFalse("ALL_NON_SYSTEM must reject " + pkg,
-                    PolicyFilter.evaluate(pkg, "支付验证", "BioPay", "交易",
+                    PolicyFilter.evaluate(pkg, "支付验证", "付款", "交易",
                             FacePayConfig.TriggerMode.ALL_NON_SYSTEM).allowed);
         }
     }
@@ -60,7 +59,7 @@ public class PolicyFilterTest {
     @Test
     public void paymentFirstMatchesKeywordsAcrossTitleSubtitleDescription() {
         assertTrue(PolicyFilter.evaluate(
-                "com.example.wallet", "BioPay 身份验证", null, null,
+                "com.example.wallet", "确认支付", null, null,
                 FacePayConfig.TriggerMode.PAYMENT_FIRST).allowed);
         assertTrue(PolicyFilter.evaluate(
                 "com.example.shop", "验证", "确认付款 ¥88.00", null,
@@ -69,7 +68,7 @@ public class PolicyFilterTest {
                 "com.example.app", "安全检查", null, "开通小额免密交易",
                 FacePayConfig.TriggerMode.PAYMENT_FIRST).allowed);
         assertTrue(PolicyFilter.evaluate(
-                "com.example.app", "biopay", null, null,
+                "com.example.app", "刷脸付验证", null, null,
                 FacePayConfig.TriggerMode.PAYMENT_FIRST).allowed);
     }
 
@@ -96,7 +95,6 @@ public class PolicyFilterTest {
         assertFalse(sysApp.allowed);
         assertEquals("system_package_filtered", sysApp.reason);
 
-        // 系统应用若明确带支付关键词仍允许
         PolicyFilter.Decision sysWithPay = PolicyFilter.evaluate(
                 "com.oplus.payhelper", "确认支付", null, null,
                 FacePayConfig.TriggerMode.ALL_NON_SYSTEM);

@@ -11,11 +11,19 @@
 -dontwarn io.github.libxposed.service.**
 -dontwarn io.github.libxposed.api.**
 
+# 星河岛官方公开 SDK 0.1.3（保护内部 AIDL / protocol 跨进程通信结构不被 repackageclasses 破坏）
+-keep class com.astraisland.protocol.** { *; }
+-keep class com.astraisland.sdk.** { *; }
+-dontwarn com.astraisland.**
+
 # Android Manifest 组件最小保留（不保留私有 UI 字段与 lambda 名）
 -keep class com.facepayisland.app.MainActivity {
     public <init>();
 }
 -keep class com.facepayisland.app.XposedProvider {
+    public <init>();
+}
+-keep class com.facepayisland.app.IslandBridgeProvider {
     public <init>();
 }
 

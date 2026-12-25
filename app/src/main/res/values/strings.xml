@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Siderealocean</string>
-    <string name="xposed_description">Siderealocean：复用星流原生人脸动画大卡片，支持静默隐藏系统生物识别弹窗（0 指纹光斑）与微信纯面部支付</string>
+    <string name="xposed_description">Siderealocean：SystemUI 人脸支付动画增强模块，支持星河岛官方公开 SDK 0.1.3 投岛与纯系统独立自绘双引擎；仅作用域 SystemUI，不注入支付 App、不接触密码、无联网权限</string>
 </resources>

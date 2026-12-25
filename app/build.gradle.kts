@@ -44,8 +44,8 @@ android {
         applicationId = "com.facepayisland"
         minSdk = 29
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.0.0"
+        versionCode = 7
+        versionName = "1.1.0"
     }
 
     compileOptions {
@@ -116,5 +116,7 @@ tasks.configureEach {
 dependencies {
     compileOnly(files("libs/libxposed-api-102.jar"))
     implementation(files("libs/libxposed-interface-102.jar"))
+    implementation(files("libs/astraisland-sdk-0.1.3.aar"))
+    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.1.20")
     testImplementation("junit:junit:4.13.2")
 }

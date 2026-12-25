@@ -1,8 +1,8 @@
 package com.facepayisland.core;
 
 /**
- * ColorOS 17 / Android 17 BiometricPrompt 与星流 FACE_CARD 视觉基线常量。
- * 严格保持纯 Java（零 android.* 依赖）供全量 JUnit 单元测试直接引用。
+ * 生物识别支付动画核心常量与阻尼抖动曲线（纯 Java，零 Android 依赖）。
+ * 彻底零星流内部逆向常量、零支付密码常量。
  */
 public final class AuthConstants {
 
@@ -15,7 +15,7 @@ public final class AuthConstants {
     // ── 真机默认 Face 传感器 ID（动态读取 mFaceProps 失败时兜底） ──
     public static final int DEFAULT_FACE_SENSOR_ID = 4;
 
-    // ── BiometricConstants Error Codes（SystemUI AuthController.onBiometricError 实证） ──
+    // ── BiometricConstants Error Codes（SystemUI AuthController.onBiometricError） ──
     public static final int ERROR_HW_UNAVAILABLE = 1;
     public static final int ERROR_UNABLE_TO_PROCESS = 2;
     public static final int ERROR_TIMEOUT = 3;
@@ -26,7 +26,7 @@ public final class AuthConstants {
     public static final int ERROR_RE_ENROLL = 16;
     public static final int ERROR_BIOMETRIC_PAUSED_REJECTED = 100;
 
-    // ── BiometricPrompt Dismissed Reasons（framework.jar 静态池实证） ──
+    // ── BiometricPrompt Dismissed Reasons ──
     public static final int DISMISSED_REASON_BIOMETRIC_CONFIRMED = 1;
     public static final int DISMISSED_REASON_NEGATIVE = 2;
     public static final int DISMISSED_REASON_USER_CANCEL = 3;
@@ -39,47 +39,45 @@ public final class AuthConstants {
     public static final int DISMISSED_REASON_FALLBACK_OPTION_BASE = 20;
     public static final int DISMISSED_REASON_FALLBACK_OPTION_MAX = 24;
 
-    // ── 窗口层级与标记常量（星流 Lxw1 实证） ──
+    // ── SystemUI 独立自绘浮层窗口常量（仅操作本模块自有窗口，不触碰星流窗口） ──
     public static final int WINDOW_TYPE_NAVIGATION_BAR_PANEL = 2024;
     public static final int WINDOW_TYPE_SYSTEM_ERROR = 2010;
     public static final int WINDOW_TYPE_STATUS_BAR_SUB_PANEL = 2017;
     /** 透传触摸、不抢焦点、铺满含状态栏区域、硬件加速。 */
     public static final int OVERLAY_WINDOW_FLAGS = 0x01080338;
-    /** 星流主岛窗口标题（用于包孔模式与桥接二级定位）。 */
-    public static final String ASTRA_ISLAND_WINDOW_TITLE = "AstraIsland";
-    /** 星流包名与实证版本号。 */
-    public static final String ASTRA_PACKAGE_NAME = "com.astraflow.tool";
-    public static final long ASTRA_VERSION_CODE_V2314 = 2030104L;
-    /** 星流主岛在 SystemUI 进程内注册的属性键（Lww1.onAttachedToWindow 实证）。 */
-    public static final String ASTRA_PROP_ACTIVE = "com.astraisland.runtime.astraflow.active.v1";
-    public static final String ASTRA_PROP_WINDOW_VIEW = "com.astraisland.windowMotionView";
-    /** 星流几何配置文件路径。 */
-    public static final String ASTRA_ISLAND_PREFS_PATH =
-            "/data/data/com.astraflow.tool/shared_prefs/island_app.xml";
-    /** 星流 Lby0.Ol1_(5) 优雅取消码（跳过 isKeyguardShowing 检查）。 */
-    public static final int ASTRA_BRIDGE_CANCEL_CODE = 5;
-    /** 星流桥接成功动画 IOIlI() 播完后的自调度复位时长（670+240ms + 裕量）。 */
-    public static final long ASTRA_BRIDGE_SUCCESS_RESET_MS = 1200L;
-    /** 星流桥接失败抖动退场后的自调度复位时长（480ms 抖动 + 裕量）。 */
-    public static final long ASTRA_BRIDGE_FAIL_DISMISS_RESET_MS = 900L;
+
+    // ── 星河岛官方公开 SDK 0.1.3 本地状态桥接常量（纯公开接口，零逆向） ──
+    public static final String ISLAND_BRIDGE_AUTHORITY = "com.facepayisland.IslandBridge";
+    public static final String ISLAND_ACTIVITY_ID = "facepay_auth";
+    public static final String BRIDGE_METHOD_START = "start";
+    public static final String BRIDGE_METHOD_HELP = "help";
+    public static final String BRIDGE_METHOD_FAIL_RETRY = "fail_retry";
+    public static final String BRIDGE_METHOD_SUCCESS = "success";
+    public static final String BRIDGE_METHOD_FAIL_DISMISS = "fail_dismiss";
+    public static final String BRIDGE_METHOD_DISMISS = "dismiss";
+    public static final String BRIDGE_METHOD_PING = "ping";
+    public static final String BRIDGE_EXTRA_SESSION_ID = "session_id";
+    public static final String BRIDGE_EXTRA_MESSAGE = "message";
+    public static final String BRIDGE_EXTRA_TIMEOUT_MS = "timeout_ms";
+    public static final String BRIDGE_RESULT_ACCEPTED = "accepted";
+    public static final String BRIDGE_RESULT_STATE = "state";
+    /** 官方 SDK Outro 收尾在星河岛展示约 1.6s，用于状态机安全释放窗口期。 */
+    public static final long OFFICIAL_SDK_OUTRO_RESET_MS = 1600L;
+
     /** 触发源 B（前摄原生刷脸）独立会话 ID 基址，避免与系统 BiometricPrompt requestId 冲突。 */
     public static final long CAMERA_FACE_SESSION_BASE = 0x4650_0000_0000L;
 
-    // ── v0.3.x 静默隐身系统弹窗 & 微信纯面部支付常量 ──
-    public static final String WECHAT_PACKAGE_NAME = "com.tencent.mm";
-    public static final String SILENT_DIALOG_TITLE_MARKER = "FacePayIsland";
-    /** 中性系统验证文案，彻底消除跨进程模块特征字符串。 */
-    public static final String WECHAT_FACE_PAY_PROMPT_TITLE = "面容验证";
-    public static final String WECHAT_FACE_PAY_NEGATIVE_TEXT = "使用密码";
-    /** 静默无弹窗纯人脸扫描超时（6s 后自动退回手输密码键盘防卡死）。 */
+    // ── 静默隐身系统弹窗防死锁超时常量（仅在用户主动开启高级开关时生效） ──
+    /** 静默模式下收敛最大扫描超时至 6s，超时自动退回原支付界面防卡死。 */
     public static final long SILENT_FACE_SCAN_TIMEOUT_MS = 6000L;
-    /** 静默模式下扫脸失败播完 480ms 抖动后的退场延迟（550ms 后关窗回键盘）。 */
+    /** 静默模式下扫脸可重试/锁定失败播完 480ms 抖动后的退场延迟。 */
     public static final long SILENT_FAIL_FALLBACK_DELAY_MS = 550L;
-    /** 微信 Tenpay 键盘拟人化逐位点击间隔范围（ms）。 */
-    public static final int HUMAN_KEY_DELAY_MIN_MS = 55;
-    public static final int HUMAN_KEY_DELAY_MAX_MS = 110;
+    /** 独立于状态机的硬看门狗裕量（确保即便状态机切换或异常也必闭环）。 */
+    public static final long SILENT_HARD_WATCHDOG_EXTRA_MS = 600L;
+    /** 静默模式下认证通过后若系统弹窗未自动关闭的最终硬保护超时。 */
+    public static final long SILENT_POST_AUTH_WATCHDOG_MS = 2000L;
 
-    // ── 视觉与动效基线（星流 Lax0 / Lqx0 字节码实证） ──
+    // ── 独立自绘 Face ID 动效视觉与时间轴基线 ──
     public static final float CARD_WIDTH_DP = 120f;
     public static final float CARD_HEIGHT_DP = 96f;
     public static final float CARD_CORNER_DP = 26f;
@@ -126,11 +124,7 @@ public final class AuthConstants {
     }
 
     /**
-     * 星流同款 5 半周期阻尼正弦抖动曲线：sin(t * 5π) * amplitude * (1 - t)。
-     *
-     * @param progress    进度 [0, 1]
-     * @param amplitudePx 峰值振幅（像素）
-     * @return 当前水平偏移（像素）
+     * 5 半周期阻尼正弦抖动曲线：sin(t * 5π) * amplitude * (1 - t)。
      */
     public static float computeShakeOffset(float progress, float amplitudePx) {
         float t = Math.max(0f, Math.min(1f, progress));

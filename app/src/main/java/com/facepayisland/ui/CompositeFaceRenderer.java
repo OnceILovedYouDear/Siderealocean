@@ -16,12 +16,11 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * 组合人脸动效渲染编排器：
- * - 当 config.preferAstraFlowNative == true（默认）：优先通过 AstraFlowFaceBridge
- *   直驱星流本体原生人脸动画（共享全部 31 套主题）；
- * - 当遇到任意 5 种不可用条件（星流未安装/未激活、关闭人脸岛、探测失败、游戏模式句柄为 0、异常）
- *   或用户选择自绘模式时，无缝降级到既有 OverlayController + FacePayOverlayView；
- * - 锁屏态优先让路星流原生锁屏人脸解锁，绝不覆盖锁屏、绝不误杀锁屏会话。
+ * 合规双引擎人脸动效渲染编排器（v1.1.0）：
+ * - 引擎 1：星河岛官方公开 SDK 0.1.3（OfficialIslandIpcClient → 本应用 OfficialIslandClient），
+ *   全程后台线程非阻塞调用，内置 10s 失败冷却缓存，零星流内部逆向；
+ * - 引擎 2：纯系统 DisplayCutout 独立自绘 60/120fps Face ID 动效卡片（OverlayController）；
+ * - 支持三种用户可选模式：OFFICIAL_SDK_WITH_FALLBACK（默认）/ OFFICIAL_SDK_ONLY / OVERLAY_ONLY。
  */
 public final class CompositeFaceRenderer implements FaceRenderer {
 
@@ -29,12 +28,13 @@ public final class CompositeFaceRenderer implements FaceRenderer {
 
     private enum ActiveBackend {
         NONE,
-        ASTRAFLOW,
+        OFFICIAL_SDK_PENDING,
+        OFFICIAL_SDK,
         OVERLAY
     }
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final AstraFlowFaceBridge astraBridge;
+    private final OfficialIslandIpcClient officialSdkIpc;
     private final OverlayController overlayController;
     private final OverlayController.SessionEventSink sink;
 
@@ -45,10 +45,11 @@ public final class CompositeFaceRenderer implements FaceRenderer {
     private long cameraSessionId = -1L;
 
     private Runnable sourceATimeoutTask;
+    private Runnable sourceAOutroTask;
 
     public CompositeFaceRenderer(Context systemUiContext, OverlayController.SessionEventSink sink) {
         this.sink = sink;
-        this.astraBridge = new AstraFlowFaceBridge(systemUiContext);
+        this.officialSdkIpc = new OfficialIslandIpcClient(systemUiContext);
         this.overlayController = new OverlayController(systemUiContext, createOverlayProxySink());
     }
 
@@ -92,12 +93,6 @@ public final class CompositeFaceRenderer implements FaceRenderer {
         return OverlaySinkRoute.REMOVE_CAMERA_OVERLAY;
     }
 
-    /**
-     * 为 OverlayController 包装一层代理 Sink：
-     * 触发源 B（sessionId >= CAMERA_FACE_SESSION_BASE）降级走 OVERLAY 退场或 600ms 兜底超时时，
-     * 直接对 overlayController 下发 [CANCEL_TIMEOUT, REMOVE_OVERLAY] 卸载窗口并恢复星流 alpha=1f，
-     * 绝不转发给处于 IDLE 的触发源 A stateMachine 造成窗口永久泄漏。
-     */
     private OverlayController.SessionEventSink createOverlayProxySink() {
         return new OverlayController.SessionEventSink() {
             @Override
@@ -158,7 +153,11 @@ public final class CompositeFaceRenderer implements FaceRenderer {
         final FacePayConfig cfg = config == null ? FacePayConfig.defaults() : config;
         runOnMain(() -> {
             for (AuthStateMachine.Command cmd : commands) {
-                handleSourceACommandOnMain(cmd, cfg);
+                try {
+                    handleSourceACommandOnMain(cmd, cfg);
+                } catch (Throwable t) {
+                    Log.w(TAG, "handleSourceACommand err: " + t.getMessage());
+                }
             }
         });
     }
@@ -172,35 +171,48 @@ public final class CompositeFaceRenderer implements FaceRenderer {
     public void startNativeCameraScan(long sessionId, FacePayConfig config) {
         final FacePayConfig cfg = config == null ? FacePayConfig.defaults() : config;
         runOnMain(() -> {
-            // 清理前一次可能未闭环的触发源 B 渲染
             stopNativeCameraScanInternal(cameraSessionId, cfg);
 
-            if (cfg.preferAstraFlowNative) {
-                AstraFlowFaceBridge.StartOutcome outcome =
-                        astraBridge.startDetectingOnMain(sessionId, false);
-                if (outcome == AstraFlowFaceBridge.StartOutcome.STARTED_V2314
-                        || outcome == AstraFlowFaceBridge.StartOutcome.STARTED_DYNAMIC) {
-                    cameraBackend = ActiveBackend.ASTRAFLOW;
-                    cameraSessionId = sessionId;
-                    Log.d(TAG, "SourceB started via " + outcome + " sid=" + sessionId);
-                    return;
-                }
-                if (outcome == AstraFlowFaceBridge.StartOutcome.YIELD_TO_KEYGUARD) {
-                    cameraBackend = ActiveBackend.NONE;
-                    cameraSessionId = -1L;
-                    return;
-                }
+            if (cfg.renderMode == FacePayConfig.RenderMode.OVERLAY_ONLY) {
+                startCameraOverlayOnMain(sessionId, cfg);
+                return;
             }
 
-            // 无缝降级自绘 Overlay
-            cameraBackend = ActiveBackend.OVERLAY;
+            // 优先通过星河岛官方公开 SDK 0.1.3 后台异步投递
+            cameraBackend = ActiveBackend.OFFICIAL_SDK_PENDING;
             cameraSessionId = sessionId;
-            Log.d(TAG, "SourceB started via FALLBACK_OVERLAY sid=" + sessionId);
-            overlayController.dispatch(
-                    Collections.singletonList(
-                            AuthStateMachine.Command.showDetecting(sessionId, false, "native_camera")),
-                    cfg);
+            officialSdkIpc.startAsync(sessionId, "支付面容识别中", cfg.timeoutMs, (accepted, state) ->
+                    runOnMain(() -> {
+                        if (cameraSessionId != sessionId
+                                || cameraBackend != ActiveBackend.OFFICIAL_SDK_PENDING) {
+                            if (accepted) {
+                                // 会话已结束或已被新会话替换，补发收起避免卡片滞留
+                                officialSdkIpc.sendEventAsync(
+                                        AuthConstants.BRIDGE_METHOD_DISMISS, sessionId, null, 0L);
+                            }
+                            return;
+                        }
+                        if (accepted) {
+                            cameraBackend = ActiveBackend.OFFICIAL_SDK;
+                            Log.d(TAG, "SourceB started via OFFICIAL_SDK sid=" + sessionId);
+                        } else if (cfg.renderMode == FacePayConfig.RenderMode.OFFICIAL_SDK_WITH_FALLBACK) {
+                            Log.d(TAG, "SourceB OFFICIAL_SDK fallback(" + state + ") -> OVERLAY");
+                            startCameraOverlayOnMain(sessionId, cfg);
+                        } else {
+                            cameraBackend = ActiveBackend.NONE;
+                            cameraSessionId = -1L;
+                        }
+                    }));
         });
+    }
+
+    private void startCameraOverlayOnMain(long sessionId, FacePayConfig cfg) {
+        cameraBackend = ActiveBackend.OVERLAY;
+        cameraSessionId = sessionId;
+        overlayController.dispatch(
+                Collections.singletonList(
+                        AuthStateMachine.Command.showDetecting(sessionId, false, "native_camera")),
+                cfg);
     }
 
     @Override
@@ -212,21 +224,24 @@ public final class CompositeFaceRenderer implements FaceRenderer {
     @Override
     public void onKeyguardOrScreenOff() {
         runOnMain(() -> {
-            // 立刻放弃星流归属权，100% 让路原版锁屏人脸
-            astraBridge.onKeyguardOrScreenOffOnMain();
-            if (sourceABackend == ActiveBackend.ASTRAFLOW) {
-                cancelSourceATimeout();
+            cancelSourceATimeout();
+            cancelSourceAOutro();
+            if (isSdkBackend(sourceABackend)) {
+                officialSdkIpc.sendEventAsync(
+                        AuthConstants.BRIDGE_METHOD_DISMISS, sourceASessionId, null, 0L);
                 sourceABackend = ActiveBackend.NONE;
                 sourceASessionId = -1L;
             }
-            if (cameraBackend == ActiveBackend.ASTRAFLOW) {
+            if (isSdkBackend(cameraBackend)) {
+                officialSdkIpc.sendEventAsync(
+                        AuthConstants.BRIDGE_METHOD_DISMISS, cameraSessionId, null, 0L);
                 cameraBackend = ActiveBackend.NONE;
                 cameraSessionId = -1L;
             } else if (cameraBackend == ActiveBackend.OVERLAY) {
                 cameraBackend = ActiveBackend.NONE;
                 cameraSessionId = -1L;
-                overlayController.forceCleanup();
             }
+            overlayController.forceCleanup();
         });
     }
 
@@ -234,13 +249,16 @@ public final class CompositeFaceRenderer implements FaceRenderer {
     public void forceCleanup() {
         runOnMain(() -> {
             cancelSourceATimeout();
-            if (sourceABackend == ActiveBackend.ASTRAFLOW) {
-                astraBridge.cancelGracefulOnMain(sourceASessionId);
+            cancelSourceAOutro();
+            if (isSdkBackend(sourceABackend)) {
+                officialSdkIpc.sendEventAsync(
+                        AuthConstants.BRIDGE_METHOD_DISMISS, sourceASessionId, null, 0L);
             }
-            if (cameraBackend == ActiveBackend.ASTRAFLOW) {
-                astraBridge.cancelGracefulOnMain(cameraSessionId);
+            if (isSdkBackend(cameraBackend)) {
+                officialSdkIpc.sendEventAsync(
+                        AuthConstants.BRIDGE_METHOD_DISMISS, cameraSessionId, null, 0L);
             }
-            astraBridge.releaseOwnershipOnly();
+            officialSdkIpc.resetCooldown();
             sourceABackend = ActiveBackend.NONE;
             sourceASessionId = -1L;
             cameraBackend = ActiveBackend.NONE;
@@ -258,8 +276,8 @@ public final class CompositeFaceRenderer implements FaceRenderer {
         cameraBackend = ActiveBackend.NONE;
         cameraSessionId = -1L;
 
-        if (prev == ActiveBackend.ASTRAFLOW) {
-            astraBridge.cancelGracefulOnMain(sid);
+        if (isSdkBackend(prev)) {
+            officialSdkIpc.sendEventAsync(AuthConstants.BRIDGE_METHOD_DISMISS, sid, null, 0L);
         } else if (prev == ActiveBackend.OVERLAY) {
             overlayController.dispatch(buildCameraOverlayStopCommands(sid), cfg);
         }
@@ -272,26 +290,26 @@ public final class CompositeFaceRenderer implements FaceRenderer {
                 break;
 
             case SHOW_HELP:
-                if (sourceABackend == ActiveBackend.OVERLAY) {
+                if (sourceABackend == ActiveBackend.OFFICIAL_SDK) {
+                    officialSdkIpc.sendEventAsync(
+                            AuthConstants.BRIDGE_METHOD_HELP, cmd.requestId, cmd.message, cfg.timeoutMs);
+                } else if (sourceABackend == ActiveBackend.OVERLAY) {
                     overlayController.dispatch(Collections.singletonList(cmd), cfg);
                 }
                 break;
 
             case SHOW_SUCCESS:
-                if (sourceABackend == ActiveBackend.ASTRAFLOW) {
+                if (isSdkBackend(sourceABackend)) {
                     final long sid = cmd.requestId;
-                    boolean ok = astraBridge.playSuccessOnMain(sid, () -> {
-                        if (sourceASessionId == sid && sourceABackend == ActiveBackend.ASTRAFLOW) {
+                    officialSdkIpc.sendEventAsync(
+                            AuthConstants.BRIDGE_METHOD_SUCCESS, sid, null, 0L);
+                    scheduleSourceAOutro(AuthConstants.OFFICIAL_SDK_OUTRO_RESET_MS, () -> {
+                        if (sourceASessionId == sid && isSdkBackend(sourceABackend)) {
                             sourceABackend = ActiveBackend.NONE;
                             sourceASessionId = -1L;
                         }
                         sink.onSuccessAnimFinished(sid);
                     });
-                    if (!ok) {
-                        sourceABackend = ActiveBackend.NONE;
-                        sourceASessionId = -1L;
-                        postSuccessFinished(sid);
-                    }
                 } else if (sourceABackend == ActiveBackend.OVERLAY) {
                     overlayController.dispatch(Collections.singletonList(cmd), cfg);
                 } else {
@@ -300,49 +318,49 @@ public final class CompositeFaceRenderer implements FaceRenderer {
                 break;
 
             case SHOW_FAIL_RETRYABLE:
-                if (sourceABackend == ActiveBackend.ASTRAFLOW) {
-                    astraBridge.playFailRetryableOnMain(cmd.requestId);
+                if (sourceABackend == ActiveBackend.OFFICIAL_SDK) {
+                    officialSdkIpc.sendEventAsync(
+                            AuthConstants.BRIDGE_METHOD_FAIL_RETRY,
+                            cmd.requestId, "请正对屏幕重试", cfg.timeoutMs);
                 } else if (sourceABackend == ActiveBackend.OVERLAY) {
                     overlayController.dispatch(Collections.singletonList(cmd), cfg);
                 }
                 break;
 
             case RESUME_DETECTING:
-                if (sourceABackend == ActiveBackend.ASTRAFLOW) {
-                    // 失败后重试必须调 lOo1o(true) 强开星流新会话；若此时星流不可用则无缝降级自绘
-                    AstraFlowFaceBridge.StartOutcome outcome =
-                            astraBridge.startDetectingOnMain(cmd.requestId, true);
-                    if (outcome == AstraFlowFaceBridge.StartOutcome.FALLBACK_OVERLAY) {
-                        sourceABackend = ActiveBackend.OVERLAY;
-                        overlayController.dispatch(
-                                Collections.singletonList(
-                                        AuthStateMachine.Command.showDetecting(
-                                                cmd.requestId, false, "retry_fallback")),
-                                cfg);
-                    } else if (outcome == AstraFlowFaceBridge.StartOutcome.YIELD_TO_KEYGUARD) {
-                        sourceABackend = ActiveBackend.NONE;
-                        sourceASessionId = -1L;
-                    }
+                if (isSdkBackend(sourceABackend)) {
+                    officialSdkIpc.startAsync(
+                            cmd.requestId, "正在重新识别面容", cfg.timeoutMs, (accepted, state) -> {
+                                if (!accepted && cfg.renderMode == FacePayConfig.RenderMode.OFFICIAL_SDK_WITH_FALLBACK) {
+                                    runOnMain(() -> {
+                                        if (sourceASessionId == cmd.requestId && isSdkBackend(sourceABackend)) {
+                                            sourceABackend = ActiveBackend.OVERLAY;
+                                            overlayController.dispatch(
+                                                    Collections.singletonList(
+                                                            AuthStateMachine.Command.showDetecting(
+                                                                    cmd.requestId, false, "retry_fallback")),
+                                                    cfg);
+                                        }
+                                    });
+                                }
+                            });
                 } else if (sourceABackend == ActiveBackend.OVERLAY) {
                     overlayController.dispatch(Collections.singletonList(cmd), cfg);
                 }
                 break;
 
             case SHAKE_THEN_DISMISS:
-                if (sourceABackend == ActiveBackend.ASTRAFLOW) {
+                if (isSdkBackend(sourceABackend)) {
                     final long sid = cmd.requestId;
-                    boolean ok = astraBridge.playShakeThenDismissOnMain(sid, () -> {
-                        if (sourceASessionId == sid && sourceABackend == ActiveBackend.ASTRAFLOW) {
+                    officialSdkIpc.sendEventAsync(
+                            AuthConstants.BRIDGE_METHOD_FAIL_DISMISS, sid, null, 0L);
+                    scheduleSourceAOutro(AuthConstants.OFFICIAL_SDK_OUTRO_RESET_MS, () -> {
+                        if (sourceASessionId == sid && isSdkBackend(sourceABackend)) {
                             sourceABackend = ActiveBackend.NONE;
                             sourceASessionId = -1L;
                         }
                         sink.onDismissAnimFinished(sid);
                     });
-                    if (!ok) {
-                        sourceABackend = ActiveBackend.NONE;
-                        sourceASessionId = -1L;
-                        postDismissFinished(sid);
-                    }
                 } else if (sourceABackend == ActiveBackend.OVERLAY) {
                     overlayController.dispatch(Collections.singletonList(cmd), cfg);
                 } else {
@@ -352,8 +370,10 @@ public final class CompositeFaceRenderer implements FaceRenderer {
 
             case DISMISS_SILENT:
             case DISMISS_IMMEDIATE:
-                if (sourceABackend == ActiveBackend.ASTRAFLOW) {
-                    astraBridge.cancelGracefulOnMain(cmd.requestId);
+                if (isSdkBackend(sourceABackend)) {
+                    cancelSourceAOutro();
+                    officialSdkIpc.sendEventAsync(
+                            AuthConstants.BRIDGE_METHOD_DISMISS, cmd.requestId, null, 0L);
                     sourceABackend = ActiveBackend.NONE;
                     sourceASessionId = -1L;
                     postDismissFinished(cmd.requestId);
@@ -365,18 +385,15 @@ public final class CompositeFaceRenderer implements FaceRenderer {
                 break;
 
             case REMOVE_OVERLAY:
-                if (sourceABackend == ActiveBackend.ASTRAFLOW) {
-                    // 仅当会话未自动退场且非 SUCCESS 收尾时调 Ol1_(5)；严禁调 lI_I()
-                    if (astraBridge.isOurSessionActive(cmd.requestId)
-                            && !astraBridge.isInSuccessOutro()) {
-                        astraBridge.cancelGracefulOnMain(cmd.requestId);
-                    } else {
-                        astraBridge.releaseOwnershipOnly();
+                cancelSourceAOutro();
+                if (isSdkBackend(sourceABackend)) {
+                    if (sourceASessionId == cmd.requestId) {
+                        officialSdkIpc.sendEventAsync(
+                                AuthConstants.BRIDGE_METHOD_DISMISS, cmd.requestId, null, 0L);
                     }
                     sourceABackend = ActiveBackend.NONE;
                     sourceASessionId = -1L;
                 }
-                // 无论后端如何，确保自绘层及纯人脸原生图标 alpha 100% 恢复
                 overlayController.dispatch(Collections.singletonList(cmd), cfg);
                 if (sourceABackend == ActiveBackend.OVERLAY) {
                     sourceABackend = ActiveBackend.NONE;
@@ -385,7 +402,7 @@ public final class CompositeFaceRenderer implements FaceRenderer {
                 break;
 
             case SCHEDULE_TIMEOUT:
-                if (sourceABackend == ActiveBackend.ASTRAFLOW) {
+                if (isSdkBackend(sourceABackend)) {
                     scheduleSourceATimeout(cmd.requestId, cmd.delayMs);
                 } else {
                     cancelSourceATimeout();
@@ -404,42 +421,57 @@ public final class CompositeFaceRenderer implements FaceRenderer {
     }
 
     private void startSourceADetectingOnMain(AuthStateMachine.Command cmd, FacePayConfig cfg) {
-        // 触发源 A 拥有绝对高优先级：同步清理可能仍在运行的触发源 B
+        // 触发源 A 拥有绝对高优先级：同步清理触发源 B
         if (cameraBackend != ActiveBackend.NONE) {
-            if (cameraBackend == ActiveBackend.ASTRAFLOW && cfg.preferAstraFlowNative) {
-                // 星流会话无缝移交给触发源 A，避免先发 Ol1_(5) 再立刻 lOo1o(true) 引起闪烁
-                cameraBackend = ActiveBackend.NONE;
-                cameraSessionId = -1L;
-            } else {
-                stopNativeCameraScanInternal(cameraSessionId, cfg);
-            }
+            stopNativeCameraScanInternal(cameraSessionId, cfg);
         }
-        if (sourceABackend == ActiveBackend.ASTRAFLOW && sourceASessionId != cmd.requestId) {
-            astraBridge.cancelGracefulOnMain(sourceASessionId);
+        if (isSdkBackend(sourceABackend) && sourceASessionId != cmd.requestId) {
+            officialSdkIpc.sendEventAsync(
+                    AuthConstants.BRIDGE_METHOD_DISMISS, sourceASessionId, null, 0L);
         }
         cancelSourceATimeout();
+        cancelSourceAOutro();
 
-        if (cfg.preferAstraFlowNative) {
-            AstraFlowFaceBridge.StartOutcome outcome =
-                    astraBridge.startDetectingOnMain(cmd.requestId, false);
-            if (outcome == AstraFlowFaceBridge.StartOutcome.STARTED_V2314
-                    || outcome == AstraFlowFaceBridge.StartOutcome.STARTED_DYNAMIC) {
-                sourceABackend = ActiveBackend.ASTRAFLOW;
-                sourceASessionId = cmd.requestId;
-                return;
-            }
-            if (outcome == AstraFlowFaceBridge.StartOutcome.YIELD_TO_KEYGUARD) {
-                sourceABackend = ActiveBackend.NONE;
-                sourceASessionId = -1L;
-                return;
-            }
+        if (cfg.renderMode == FacePayConfig.RenderMode.OVERLAY_ONLY) {
+            startSourceAOverlayOnMain(cmd, cfg);
+            return;
         }
 
-        // 无缝降级到独立自绘 Overlay
+        final long sid = cmd.requestId;
+        sourceABackend = ActiveBackend.OFFICIAL_SDK_PENDING;
+        sourceASessionId = sid;
+
+        officialSdkIpc.startAsync(sid, "正在进行面容识别", cfg.timeoutMs, (accepted, state) ->
+                runOnMain(() -> {
+                    if (sourceASessionId != sid
+                            || sourceABackend != ActiveBackend.OFFICIAL_SDK_PENDING) {
+                        if (accepted) {
+                            officialSdkIpc.sendEventAsync(
+                                    AuthConstants.BRIDGE_METHOD_DISMISS, sid, null, 0L);
+                        }
+                        return;
+                    }
+                    if (accepted) {
+                        sourceABackend = ActiveBackend.OFFICIAL_SDK;
+                        Log.d(TAG, "SourceA started via OFFICIAL_SDK req=" + sid);
+                    } else if (cfg.renderMode == FacePayConfig.RenderMode.OFFICIAL_SDK_WITH_FALLBACK) {
+                        Log.d(TAG, "SourceA OFFICIAL_SDK fallback(" + state + ") -> OVERLAY");
+                        startSourceAOverlayOnMain(cmd, cfg);
+                    } else {
+                        sourceABackend = ActiveBackend.NONE;
+                        sourceASessionId = -1L;
+                    }
+                }));
+    }
+
+    private void startSourceAOverlayOnMain(AuthStateMachine.Command cmd, FacePayConfig cfg) {
         sourceABackend = ActiveBackend.OVERLAY;
         sourceASessionId = cmd.requestId;
-        Log.d(TAG, "SourceA started via FALLBACK_OVERLAY req=" + cmd.requestId);
         overlayController.dispatch(Collections.singletonList(cmd), cfg);
+    }
+
+    private static boolean isSdkBackend(ActiveBackend backend) {
+        return backend == ActiveBackend.OFFICIAL_SDK || backend == ActiveBackend.OFFICIAL_SDK_PENDING;
     }
 
     private void scheduleSourceATimeout(long requestId, long delayMs) {
@@ -447,7 +479,10 @@ public final class CompositeFaceRenderer implements FaceRenderer {
         long safeDelay = Math.max(500L, delayMs);
         sourceATimeoutTask = () -> {
             sourceATimeoutTask = null;
-            sink.onTimeoutFired(requestId);
+            try {
+                sink.onTimeoutFired(requestId);
+            } catch (Throwable ignored) {
+            }
         };
         mainHandler.postDelayed(sourceATimeoutTask, safeDelay);
     }
@@ -459,19 +494,55 @@ public final class CompositeFaceRenderer implements FaceRenderer {
         }
     }
 
+    private void scheduleSourceAOutro(long delayMs, Runnable action) {
+        cancelSourceAOutro();
+        sourceAOutroTask = () -> {
+            sourceAOutroTask = null;
+            try {
+                action.run();
+            } catch (Throwable ignored) {
+            }
+        };
+        mainHandler.postDelayed(sourceAOutroTask, Math.max(200L, delayMs));
+    }
+
+    private void cancelSourceAOutro() {
+        if (sourceAOutroTask != null) {
+            mainHandler.removeCallbacks(sourceAOutroTask);
+            sourceAOutroTask = null;
+        }
+    }
+
     private void postSuccessFinished(long sid) {
-        mainHandler.post(() -> sink.onSuccessAnimFinished(sid));
+        mainHandler.post(() -> {
+            try {
+                sink.onSuccessAnimFinished(sid);
+            } catch (Throwable ignored) {
+            }
+        });
     }
 
     private void postDismissFinished(long sid) {
-        mainHandler.post(() -> sink.onDismissAnimFinished(sid));
+        mainHandler.post(() -> {
+            try {
+                sink.onDismissAnimFinished(sid);
+            } catch (Throwable ignored) {
+            }
+        });
     }
 
     private void runOnMain(Runnable r) {
+        Runnable safe = () -> {
+            try {
+                r.run();
+            } catch (Throwable t) {
+                Log.w(TAG, "renderer main task err: " + t.getMessage());
+            }
+        };
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            r.run();
+            safe.run();
         } else {
-            mainHandler.post(r);
+            mainHandler.post(safe);
         }
     }
 }

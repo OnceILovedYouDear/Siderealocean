@@ -31,16 +31,17 @@ import java.util.Set;
 /**
  * 触发源 B：在 com.android.systemui 进程内零侵入监听「前置摄像头开关 + 顶层刷脸 Activity」。
  *
- * 严格复用 SystemUI 已授系统权限（#33 实证）：
- * - CAMERA_OPEN_CLOSE_LISTENER + CAMERA：CameraManager.AvailabilityCallback
- *   重写隐藏公开虚方法 onCameraOpened(String, String) / onCameraClosed(String)（不写 @Override，
- *   并在 proguard-rules.pro 显式 -keepclassmembers 防 R8 裁剪或改名）；
- * - REAL_GET_TASKS / MANAGE_ACTIVITY_TASKS：主动调用 ActivityTaskManager.getInstance().getTasks(1)
- *   + 注册 TaskStackChangeListeners 动态代理监听顶层切换，实现乱序到达与离顶瞬间收起。
+ * v1.1.0 性能与合规加固（停止未开前摄时高频查顶层页面）：
+ * 1. 启动时绝不注册常驻 TaskStackChangeListeners，日常使用期间 0 次顶层 Activity 查询、0 IPC；
+ * 2. 仅在受监控白名单支付应用真正打开前置摄像头（onCameraOpened）时，才查 1 次顶层页面
+ *    并按需临时注册 TaskStackChangeListener（带 80ms 去抖合并），用于捕捉乱序到达或离顶瞬间收起；
+ * 3. 前摄关闭、触发源 A 抢占、锁屏/息屏或超时结束时，立即反注册 TaskStackChangeListener 并清零定时器；
+ * 4. 全路径补齐防御性异常捕获，确保在任何 ROM 差异下绝不向 SystemUI 抛出未捕获异常。
  */
 public final class CameraFaceMonitor {
 
     private static final String TAG = BuildConfig.DEBUG ? "FacePayCamMon" : "System";
+    private static final long TOP_REFRESH_DEBOUNCE_MS = 80L;
 
     public interface Host {
         FacePayConfig getCurrentConfig();
@@ -68,6 +69,7 @@ public final class CameraFaceMonitor {
     private BroadcastReceiver screenOffReceiver;
     private Runnable activeTimeoutRunnable;
     private Runnable fallbackPollRunnable;
+    private Runnable pendingTopRefreshRunnable;
     private boolean started = false;
 
     public CameraFaceMonitor(Context systemUiContext, ClassLoader hostClassLoader, Host host) {
@@ -78,30 +80,28 @@ public final class CameraFaceMonitor {
     }
 
     public void start() {
-        mainHandler.post(() -> {
+        runOnMainSafe(() -> {
             if (started) return;
             started = true;
-            try {
-                cameraManager = (CameraManager) appContext.getSystemService(Context.CAMERA_SERVICE);
-                keyguardManager = (KeyguardManager) appContext.getSystemService(Context.KEYGUARD_SERVICE);
-                powerManager = (PowerManager) appContext.getSystemService(Context.POWER_SERVICE);
+            cameraManager = (CameraManager) appContext.getSystemService(Context.CAMERA_SERVICE);
+            keyguardManager = (KeyguardManager) appContext.getSystemService(Context.KEYGUARD_SERVICE);
+            powerManager = (PowerManager) appContext.getSystemService(Context.POWER_SERVICE);
 
-                discoverFrontCameras();
-                registerCameraCallback();
-                registerTaskStackListener();
-                registerScreenOffReceiver();
-                Log.d(TAG, "CameraFaceMonitor started, frontCams=" + frontCameraIds);
-            } catch (Throwable t) {
-                Log.w(TAG, "CameraFaceMonitor start partial err: " + t.getMessage());
-            }
+            discoverFrontCameras();
+            registerCameraCallback();
+            registerScreenOffReceiver();
+            // 关键：启动时绝不注册常驻 TaskStackChangeListener，仅在受监控前摄打开时按需挂接！
+            Log.d(TAG, "CameraFaceMonitor started (on-demand task tracking), frontCams=" + frontCameraIds);
         });
     }
 
     public void stop() {
-        mainHandler.post(() -> {
+        runOnMainSafe(() -> {
             if (!started) return;
             started = false;
             cancelTimeout();
+            cancelPendingTopRefresh();
+            unregisterTaskStackListenerOnMain();
             synchronized (lock) {
                 coordinator.forceReset();
             }
@@ -111,18 +111,6 @@ public final class CameraFaceMonitor {
                 } catch (Throwable ignored) {
                 }
                 cameraCallback = null;
-            }
-            if (taskStackChangeListenersInstance != null && registeredTaskListener != null) {
-                try {
-                    Method unreg = findSingleArgMethod(
-                            taskStackChangeListenersInstance.getClass(),
-                            "unregisterTaskStackListener");
-                    if (unreg != null) {
-                        unreg.invoke(taskStackChangeListenersInstance, registeredTaskListener);
-                    }
-                } catch (Throwable ignored) {
-                }
-                registeredTaskListener = null;
             }
             if (screenOffReceiver != null) {
                 try {
@@ -134,26 +122,31 @@ public final class CameraFaceMonitor {
         });
     }
 
-    /** 触发源 A（BiometricPrompt）激活时同步抢占并收起触发源 B（已在主线程时禁止 post 队尾反转）。 */
+    /** 触发源 A（BiometricPrompt）激活时同步抢占并收起触发源 B。 */
     public void onSourceAActivated() {
-        runOnMain(() -> {
+        runOnMainSafe(() -> {
             CameraFaceCoordinator.Action act;
             synchronized (lock) {
                 act = coordinator.onSourceAActivated();
             }
-            applyActionOnMain(act, host.getCurrentConfig());
+            unregisterTaskStackListenerOnMain();
+            cancelPendingTopRefresh();
+            applyActionOnMain(act, safeGetConfig());
         });
     }
 
-    private void runOnMain(Runnable r) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            r.run();
-        } else {
-            mainHandler.post(r);
-        }
+    /**
+     * 纯静态判定：是否允许触发一次顶层页面查询。
+     * 未打开受监控前摄且触发源 B 未激活时，永远返回 false（彻底消除日常高频查顶层）。
+     */
+    public static boolean shouldAllowTopActivityQuery(String openFrontCameraPkg, boolean coordinatorActive) {
+        return coordinatorActive || (openFrontCameraPkg != null && !openFrontCameraPkg.isEmpty());
     }
 
-    /** 动态识别前置摄像头 ID（LENS_FACING_FRONT == 0），空或异常时兜底 "1"。 */
+    private boolean isTrackingNeededLocked() {
+        return shouldAllowTopActivityQuery(coordinator.getOpenFrontCameraPkg(), coordinator.isActive());
+    }
+
     private void discoverFrontCameras() {
         frontCameraIds.clear();
         if (cameraManager != null) {
@@ -189,11 +182,9 @@ public final class CameraFaceMonitor {
         }
     }
 
-    /**
-     * 通过动态 Proxy 注册 SystemUI 未混淆的 TaskStackChangeListeners，
-     * 零私有类编译依赖且无需担心 R8 破坏子类签名。
-     */
-    private void registerTaskStackListener() {
+    /** 按需注册 TaskStackChangeListener：仅在受监控应用打开前置摄像头期间挂载。 */
+    private void ensureTaskStackListenerRegisteredOnMain() {
+        if (!started || registeredTaskListener != null) return;
         ClassLoader cl = hostClassLoader != null ? hostClassLoader : appContext.getClassLoader();
         try {
             Class<?> mgrCls = cl.loadClass("com.android.systemui.shared.system.TaskStackChangeListeners");
@@ -203,17 +194,26 @@ public final class CameraFaceMonitor {
             if (mgr == null) return;
 
             Object proxy = Proxy.newProxyInstance(cl, new Class<?>[]{listenerIface}, (p, m, args) -> {
-                String n = m.getName();
-                if ("onTaskStackChanged".equals(n)
-                        || "onTaskMovedToFront".equals(n)
-                        || "onTaskRemoved".equals(n)) {
-                    mainHandler.post(this::refreshTopActivityOnMain);
-                } else if ("hashCode".equals(n)) {
-                    return System.identityHashCode(p);
-                } else if ("equals".equals(n)) {
-                    return args != null && args.length == 1 && args[0] == p;
-                } else if ("toString".equals(n)) {
-                    return "TaskStackProxy";
+                try {
+                    String n = m.getName();
+                    if ("onTaskStackChanged".equals(n)
+                            || "onTaskMovedToFront".equals(n)
+                            || "onTaskRemoved".equals(n)) {
+                        boolean needTrack;
+                        synchronized (lock) {
+                            needTrack = isTrackingNeededLocked();
+                        }
+                        if (needTrack) {
+                            scheduleDebouncedTopRefresh();
+                        }
+                    } else if ("hashCode".equals(n)) {
+                        return System.identityHashCode(p);
+                    } else if ("equals".equals(n)) {
+                        return args != null && args.length == 1 && args[0] == p;
+                    } else if ("toString".equals(n)) {
+                        return "TaskStackProxy";
+                    }
+                } catch (Throwable ignored) {
                 }
                 return null;
             });
@@ -222,9 +222,48 @@ public final class CameraFaceMonitor {
             reg.invoke(mgr, proxy);
             taskStackChangeListenersInstance = mgr;
             registeredTaskListener = proxy;
-            Log.d(TAG, "TaskStackChangeListeners registered");
+            Log.d(TAG, "TaskStackChangeListeners registered on demand");
         } catch (Throwable t) {
-            Log.w(TAG, "TaskStackChangeListeners register fallback skipped: " + t.getMessage());
+            Log.w(TAG, "TaskStackChangeListeners register skipped: " + t.getMessage());
+        }
+    }
+
+    /** 前摄关闭/会话结束时立即反注册，确保非刷脸期间 0 回调、0 IPC。 */
+    private void unregisterTaskStackListenerOnMain() {
+        cancelPendingTopRefresh();
+        if (taskStackChangeListenersInstance != null && registeredTaskListener != null) {
+            try {
+                Method unreg = findSingleArgMethod(
+                        taskStackChangeListenersInstance.getClass(),
+                        "unregisterTaskStackListener");
+                if (unreg != null) {
+                    unreg.invoke(taskStackChangeListenersInstance, registeredTaskListener);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        registeredTaskListener = null;
+        taskStackChangeListenersInstance = null;
+    }
+
+    private void scheduleDebouncedTopRefresh() {
+        mainHandler.post(() -> {
+            if (!started) return;
+            if (pendingTopRefreshRunnable != null) {
+                mainHandler.removeCallbacks(pendingTopRefreshRunnable);
+            }
+            pendingTopRefreshRunnable = () -> {
+                pendingTopRefreshRunnable = null;
+                refreshTopActivityIfNeededOnMain();
+            };
+            mainHandler.postDelayed(pendingTopRefreshRunnable, TOP_REFRESH_DEBOUNCE_MS);
+        });
+    }
+
+    private void cancelPendingTopRefresh() {
+        if (pendingTopRefreshRunnable != null) {
+            mainHandler.removeCallbacks(pendingTopRefreshRunnable);
+            pendingTopRefreshRunnable = null;
         }
     }
 
@@ -232,18 +271,24 @@ public final class CameraFaceMonitor {
         screenOffReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                if (intent == null) return;
-                String act = intent.getAction();
-                if (Intent.ACTION_SCREEN_OFF.equals(act)) {
-                    mainHandler.post(() -> {
-                        CameraFaceCoordinator.Action a;
-                        synchronized (lock) {
-                            a = coordinator.onKeyguardOrScreenOff();
-                        }
-                        cancelTimeout();
-                        host.onKeyguardOrScreenOff();
-                        applyActionOnMain(a, host.getCurrentConfig());
-                    });
+                try {
+                    if (intent == null) return;
+                    if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                        runOnMainSafe(() -> {
+                            CameraFaceCoordinator.Action a;
+                            synchronized (lock) {
+                                a = coordinator.onKeyguardOrScreenOff();
+                            }
+                            cancelTimeout();
+                            unregisterTaskStackListenerOnMain();
+                            try {
+                                host.onKeyguardOrScreenOff();
+                            } catch (Throwable ignored) {
+                            }
+                            applyActionOnMain(a, safeGetConfig());
+                        });
+                    }
+                } catch (Throwable ignored) {
                 }
             }
         };
@@ -258,61 +303,107 @@ public final class CameraFaceMonitor {
         }
     }
 
-    private void refreshTopActivityOnMain() {
-        ComponentName top = queryTopActivity();
-        String pkg = top != null ? top.getPackageName() : null;
-        String cls = top != null ? top.getClassName() : null;
-        FacePayConfig cfg = host.getCurrentConfig();
-        CameraFaceCoordinator.Action act;
-        synchronized (lock) {
-            act = coordinator.onTopActivityChanged(
-                    pkg, cls, host.isSourceAIdle(), isKeyguardLocked(), isInteractive(), cfg);
+    private void refreshTopActivityIfNeededOnMain() {
+        try {
+            boolean needTrack;
+            synchronized (lock) {
+                needTrack = isTrackingNeededLocked();
+            }
+            if (!needTrack) {
+                // 前摄已关闭且会话非活跃：绝不调用 queryTopActivity()，顺带卸载监听
+                unregisterTaskStackListenerOnMain();
+                return;
+            }
+            ComponentName top = queryTopActivity();
+            String pkg = top != null ? top.getPackageName() : null;
+            String cls = top != null ? top.getClassName() : null;
+            FacePayConfig cfg = safeGetConfig();
+            CameraFaceCoordinator.Action act;
+            synchronized (lock) {
+                act = coordinator.onTopActivityChanged(
+                        pkg, cls, safeIsSourceAIdle(), isKeyguardLocked(), isInteractive(), cfg);
+            }
+            applyActionOnMain(act, cfg);
+        } catch (Throwable t) {
+            Log.w(TAG, "refreshTopActivity err: " + t.getMessage());
         }
-        applyActionOnMain(act, cfg);
     }
 
     private void handleFrontCameraOpenedOnMain(String cameraId, String packageId) {
-        if (cameraId == null || !frontCameraIds.contains(cameraId)) return;
-        if (!NativeFacePayWhitelist.isMonitoredPackage(packageId)) {
-            return;
-        }
-        ComponentName top = queryTopActivity();
-        String topPkg = top != null ? top.getPackageName() : null;
-        String topCls = top != null ? top.getClassName() : null;
-        FacePayConfig cfg = host.getCurrentConfig();
+        try {
+            if (cameraId == null || !frontCameraIds.contains(cameraId)) return;
+            if (!NativeFacePayWhitelist.isMonitoredPackage(packageId)) {
+                return;
+            }
+            FacePayConfig cfg = safeGetConfig();
+            if (!cfg.enabled || !cfg.nativeCameraFaceEnabled || isKeyguardLocked() || !isInteractive()) {
+                return;
+            }
+            // 仅在受监控应用开启前摄这一刻按需查 1 次顶层页，并临时挂接 TaskStack 监听离顶/乱序到达
+            ComponentName top = queryTopActivity();
+            String topPkg = top != null ? top.getPackageName() : null;
+            String topCls = top != null ? top.getClassName() : null;
 
-        CameraFaceCoordinator.Action act;
-        synchronized (lock) {
-            act = coordinator.onFrontCameraOpened(
-                    cameraId, packageId, topPkg, topCls,
-                    host.isSourceAIdle(), isKeyguardLocked(), isInteractive(), cfg);
+            CameraFaceCoordinator.Action act;
+            boolean needTrack;
+            synchronized (lock) {
+                act = coordinator.onFrontCameraOpened(
+                        cameraId, packageId, topPkg, topCls,
+                        safeIsSourceAIdle(), isKeyguardLocked(), isInteractive(), cfg);
+                needTrack = isTrackingNeededLocked();
+            }
+            if (needTrack) {
+                ensureTaskStackListenerRegisteredOnMain();
+            }
+            applyActionOnMain(act, cfg);
+        } catch (Throwable t) {
+            Log.w(TAG, "handleFrontCameraOpened err: " + t.getMessage());
         }
-        applyActionOnMain(act, cfg);
     }
 
     private void handleFrontCameraClosedOnMain(String cameraId) {
-        if (cameraId == null || !frontCameraIds.contains(cameraId)) return;
-        CameraFaceCoordinator.Action act;
-        synchronized (lock) {
-            act = coordinator.onFrontCameraClosed(cameraId);
+        try {
+            if (cameraId == null || !frontCameraIds.contains(cameraId)) return;
+            CameraFaceCoordinator.Action act;
+            boolean needTrack;
+            synchronized (lock) {
+                act = coordinator.onFrontCameraClosed(cameraId);
+                needTrack = isTrackingNeededLocked();
+            }
+            if (!needTrack) {
+                unregisterTaskStackListenerOnMain();
+            }
+            applyActionOnMain(act, safeGetConfig());
+        } catch (Throwable t) {
+            Log.w(TAG, "handleFrontCameraClosed err: " + t.getMessage());
         }
-        applyActionOnMain(act, host.getCurrentConfig());
     }
 
     private void applyActionOnMain(CameraFaceCoordinator.Action act, FacePayConfig cfg) {
         if (act == null || act.type == CameraFaceCoordinator.ActionType.NONE) return;
-        if (act.type == CameraFaceCoordinator.ActionType.START_SCAN) {
-            Log.d(TAG, "SourceB START_SCAN sid=" + act.sessionId + " pkg=" + act.packageName);
-            scheduleTimeout(act.sessionId, cfg != null ? cfg.timeoutMs : 8000L);
-            if (registeredTaskListener == null) {
-                startFallbackTopPoll();
+        try {
+            if (act.type == CameraFaceCoordinator.ActionType.START_SCAN) {
+                Log.d(TAG, "SourceB START_SCAN sid=" + act.sessionId + " pkg=" + act.packageName);
+                scheduleTimeout(act.sessionId, cfg != null ? cfg.timeoutMs : 8000L);
+                if (registeredTaskListener == null) {
+                    startFallbackTopPoll();
+                }
+                host.onCameraFaceStart(act.sessionId, cfg);
+            } else if (act.type == CameraFaceCoordinator.ActionType.STOP_GRACEFUL) {
+                Log.d(TAG, "SourceB STOP_GRACEFUL sid=" + act.sessionId + " reason=" + act.reason);
+                cancelTimeout();
+                stopFallbackTopPoll();
+                boolean stillNeedTrack;
+                synchronized (lock) {
+                    stillNeedTrack = isTrackingNeededLocked();
+                }
+                if (!stillNeedTrack) {
+                    unregisterTaskStackListenerOnMain();
+                }
+                host.onCameraFaceStop(act.sessionId, cfg);
             }
-            host.onCameraFaceStart(act.sessionId, cfg);
-        } else if (act.type == CameraFaceCoordinator.ActionType.STOP_GRACEFUL) {
-            Log.d(TAG, "SourceB STOP_GRACEFUL sid=" + act.sessionId + " reason=" + act.reason);
-            cancelTimeout();
-            stopFallbackTopPoll();
-            host.onCameraFaceStop(act.sessionId, cfg);
+        } catch (Throwable t) {
+            Log.w(TAG, "applyAction err: " + t.getMessage());
         }
     }
 
@@ -321,11 +412,14 @@ public final class CameraFaceMonitor {
         long delay = Math.max(2000L, timeoutMs);
         activeTimeoutRunnable = () -> {
             activeTimeoutRunnable = null;
-            CameraFaceCoordinator.Action act;
-            synchronized (lock) {
-                act = coordinator.onTimeout(sessionId);
+            try {
+                CameraFaceCoordinator.Action act;
+                synchronized (lock) {
+                    act = coordinator.onTimeout(sessionId);
+                }
+                applyActionOnMain(act, safeGetConfig());
+            } catch (Throwable ignored) {
             }
-            applyActionOnMain(act, host.getCurrentConfig());
         };
         mainHandler.postDelayed(activeTimeoutRunnable, delay);
     }
@@ -338,26 +432,31 @@ public final class CameraFaceMonitor {
         }
     }
 
+    /** 仅当系统不支持 TaskStackChangeListener 且当前确实处于活跃刷脸态时启用短时兜底轮询。 */
     private void startFallbackTopPoll() {
         stopFallbackTopPoll();
         fallbackPollRunnable = new Runnable() {
             @Override
             public void run() {
-                if (!started) return;
-                boolean stillActive;
-                synchronized (lock) {
-                    stillActive = coordinator.isActive();
-                }
-                if (!stillActive) {
+                try {
+                    if (!started) return;
+                    boolean stillActive;
+                    synchronized (lock) {
+                        stillActive = coordinator.isActive();
+                    }
+                    if (!stillActive) {
+                        fallbackPollRunnable = null;
+                        return;
+                    }
+                    refreshTopActivityIfNeededOnMain();
+                    synchronized (lock) {
+                        stillActive = coordinator.isActive();
+                    }
+                    if (stillActive && fallbackPollRunnable == this) {
+                        mainHandler.postDelayed(this, 250L);
+                    }
+                } catch (Throwable ignored) {
                     fallbackPollRunnable = null;
-                    return;
-                }
-                refreshTopActivityOnMain();
-                synchronized (lock) {
-                    stillActive = coordinator.isActive();
-                }
-                if (stillActive && fallbackPollRunnable == this) {
-                    mainHandler.postDelayed(this, 250L);
                 }
             }
         };
@@ -368,6 +467,23 @@ public final class CameraFaceMonitor {
         if (fallbackPollRunnable != null) {
             mainHandler.removeCallbacks(fallbackPollRunnable);
             fallbackPollRunnable = null;
+        }
+    }
+
+    private FacePayConfig safeGetConfig() {
+        try {
+            FacePayConfig c = host.getCurrentConfig();
+            return c == null ? FacePayConfig.defaults() : c;
+        } catch (Throwable ignored) {
+            return FacePayConfig.defaults();
+        }
+    }
+
+    private boolean safeIsSourceAIdle() {
+        try {
+            return host.isSourceAIdle();
+        } catch (Throwable ignored) {
+            return true;
         }
     }
 
@@ -387,11 +503,22 @@ public final class CameraFaceMonitor {
         }
     }
 
-    /**
-     * 主动拉取当前顶层 Activity（#33 实证）：
-     * 1. 优先 ActivityTaskManager.getInstance().getTasks(1) → RunningTaskInfo.topActivity；
-     * 2. 备用 ActivityTaskManager.getService().getFocusedRootTaskInfo() → topActivity。
-     */
+    private void runOnMainSafe(Runnable r) {
+        Runnable wrapped = () -> {
+            try {
+                r.run();
+            } catch (Throwable t) {
+                Log.w(TAG, "cam monitor main err: " + t.getMessage());
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            wrapped.run();
+        } else {
+            mainHandler.post(wrapped);
+        }
+    }
+
+    /** 主动拉取当前顶层 Activity（仅在前摄已打开时按需调用）。 */
     private static ComponentName queryTopActivity() {
         try {
             Class<?> atmCls = Class.forName("android.app.ActivityTaskManager");
@@ -416,7 +543,6 @@ public final class CameraFaceMonitor {
             } catch (Throwable ignored) {
             }
 
-            // 备用通道：getService().getFocusedRootTaskInfo()
             Method getSvc = atmCls.getMethod("getService");
             Object svc = getSvc.invoke(null);
             if (svc != null) {
@@ -451,37 +577,28 @@ public final class CameraFaceMonitor {
         return null;
     }
 
-    /**
-     * 暴露给单元测试核验当前动态识别的前摄列表。
-     */
     Set<String> getFrontCameraIdsSnapshot() {
         return Collections.unmodifiableSet(new HashSet<>(frontCameraIds));
     }
 
-    /**
-     * 前置摄像头可用性回调子类。
-     * 注意：公开 android.jar 隐藏了 onCameraOpened(String, String) 与 onCameraClosed(String)，
-     * 故不加 @Override；ART 运行时按虚方法表自动多态派发，且 proguard-rules.pro 已显式 keep。
-     */
     private final class FrontCameraCallback extends CameraManager.AvailabilityCallback {
 
         public void onCameraOpened(String cameraId, String packageId) {
-            mainHandler.post(() -> handleFrontCameraOpenedOnMain(cameraId, packageId));
+            runOnMainSafe(() -> handleFrontCameraOpenedOnMain(cameraId, packageId));
         }
 
         public void onCameraClosed(String cameraId) {
-            mainHandler.post(() -> handleFrontCameraClosedOnMain(cameraId));
+            runOnMainSafe(() -> handleFrontCameraClosedOnMain(cameraId));
         }
 
         @Override
         public void onCameraUnavailable(String cameraId) {
-            // 仅作日志辅助，真实包名由 onCameraOpened 提供
+            // 仅作占位，真实包名由 onCameraOpened 提供
         }
 
         @Override
         public void onCameraAvailable(String cameraId) {
-            // 兜底：部分场景若 onCameraClosed 漏发，onCameraAvailable 亦可清理残留
-            mainHandler.post(() -> handleFrontCameraClosedOnMain(cameraId));
+            runOnMainSafe(() -> handleFrontCameraClosedOnMain(cameraId));
         }
     }
 }

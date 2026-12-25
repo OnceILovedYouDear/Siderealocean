@@ -1,23 +1,41 @@
 Copyright (c) 2026 Siderealocean. All Rights Reserved.
 
-PROPRIETARY / CLOSED-SOURCE SOFTWARE
+PROPRIETARY / CLOSED-SOURCE SOFTWARE (WITH AUTHORIZED STORE DISTRIBUTION)
 
 The Siderealocean source code is made publicly readable for reference and
 transparency only. Public readability is NOT an open source license and grants
-you no right to build, modify, or redistribute.
+you no right to build, modify, or redistribute, except as explicitly authorized
+below.
 
 PERMITTED, without asking:
 
-  1. read the source code in this repository;
-  2. download official release APKs from the Releases page and install them
-     on devices you own, for your own personal, non-commercial use.
+  1. read and audit the source code in this repository;
+  2. download official release APKs published and signed by the copyright holder
+     and install them on devices you own, for your own personal, non-commercial
+     use.
+
+AUTHORIZED STORE DISTRIBUTION:
+
+  The copyright holder hereby grants official module repositories and software
+  distribution platforms to which the copyright holder submits Siderealocean
+  (including, without limitation, the AstraFlow / AstraIsland official module
+  store and the LSPosed Module Repository) a non-exclusive, revocable,
+  royalty-free right to host, list, mirror, display metadata for, and distribute
+  unmodified, officially signed release APKs of Siderealocean verbatim to end
+  users for personal, non-commercial use.
+
+  This store distribution grant is strictly conditioned on:
+    a. distributing the official APK binary verbatim without modifying,
+       repackaging, re-signing, or bundling third-party code;
+    b. preserving the copyright, signature, and third-party license notices
+       (including NOTICE.md and this LICENSE).
 
 NOT PERMITTED, without prior written permission from the copyright holder:
 
   1. build, compile, assemble, or otherwise produce a binary from this source;
   2. sign this software, or any build of it, with any key;
-  3. redistribute, mirror, re-upload, or share the Software or any build of it,
-     in whole or in part, whether modified or not;
+  3. redistribute, mirror, re-upload, or share the Software outside the
+     Authorized Store Distribution channels above, in whole or in part;
   4. publish modified versions, forks, or repackaged/re-signed builds;
   5. sell, rent, lease, sublicense, or otherwise commercially exploit the
      Software;
@@ -26,19 +44,31 @@ NOT PERMITTED, without prior written permission from the copyright holder:
   7. strip, disable, or circumvent the licensing, signing, or attribution
      mechanisms.
 
-Only the official release artifacts published by the copyright holder are
-authorized for installation. Any other build of this software is unauthorized.
+Only the official release artifacts signed and published by the copyright
+holder (including copies distributed verbatim through Authorized Store
+Distribution channels) are authorized for installation.
 
 THIRD-PARTY COMPONENTS
 
-The files under app/libs/ are third-party components and are NOT covered by the
-Siderealocean proprietary license above. Each component remains subject to its
-own upstream license and notices:
+The files under app/libs/ and declared Gradle dependencies are third-party
+components and are NOT covered by the Siderealocean proprietary license above.
+Each component remains subject to its own upstream license and notices (see
+also NOTICE.md):
 
-  1. libxposed-api-102.jar and libxposed-interface-102.jar
+  1. astraisland-sdk-0.1.3.aar (AstraIsland Official Public SDK)
+     Required Notice: Copyright 2026 MuYuanXing / AstraIsland
+     Licensed under the PolyForm Noncommercial License 1.0.0
+     (https://polyformproject.org/licenses/noncommercial/1.0.0).
+     Non-commercial use only; commercial use requires separate permission.
+
+  2. libxposed-api-102.jar and libxposed-interface-102.jar
      Originating from the open-source project io.github.libxposed
      (https://github.com/libxposed/libxposed), licensed under the Apache
      License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+
+  3. org.jetbrains.kotlin:kotlin-stdlib
+     Licensed under the Apache License, Version 2.0
+     (https://www.apache.org/licenses/LICENSE-2.0).
 
 Inclusion of these third-party components in this repository does not relax or
 modify the proprietary restrictions on the Siderealocean source code and builds.
