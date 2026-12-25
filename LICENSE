@@ -1,0 +1,54 @@
+Copyright (c) 2026 Siderealocean. All Rights Reserved.
+
+PROPRIETARY / CLOSED-SOURCE SOFTWARE
+
+The Siderealocean source code is made publicly readable for reference and
+transparency only. Public readability is NOT an open source license and grants
+you no right to build, modify, or redistribute.
+
+PERMITTED, without asking:
+
+  1. read the source code in this repository;
+  2. download official release APKs from the Releases page and install them
+     on devices you own, for your own personal, non-commercial use.
+
+NOT PERMITTED, without prior written permission from the copyright holder:
+
+  1. build, compile, assemble, or otherwise produce a binary from this source;
+  2. sign this software, or any build of it, with any key;
+  3. redistribute, mirror, re-upload, or share the Software or any build of it,
+     in whole or in part, whether modified or not;
+  4. publish modified versions, forks, or repackaged/re-signed builds;
+  5. sell, rent, lease, sublicense, or otherwise commercially exploit the
+     Software;
+  6. rebrand the Software, or remove/alter attribution or licensing notices,
+     in order to present it as your own work;
+  7. strip, disable, or circumvent the licensing, signing, or attribution
+     mechanisms.
+
+Only the official release artifacts published by the copyright holder are
+authorized for installation. Any other build of this software is unauthorized.
+
+THIRD-PARTY COMPONENTS
+
+The files under app/libs/ are third-party components and are NOT covered by the
+Siderealocean proprietary license above. Each component remains subject to its
+own upstream license and notices:
+
+  1. libxposed-api-102.jar and libxposed-interface-102.jar
+     Originating from the open-source project io.github.libxposed
+     (https://github.com/libxposed/libxposed), licensed under the Apache
+     License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+
+Inclusion of these third-party components in this repository does not relax or
+modify the proprietary restrictions on the Siderealocean source code and builds.
+
+NO WARRANTY
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
